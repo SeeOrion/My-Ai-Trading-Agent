@@ -816,6 +816,7 @@ class AiSimulationRunResponse(BaseModel):
 
 
 class AiSimulationOverviewResponse(BaseModel):
+    cumulative_return_percent: Decimal | None = None
     account_type: str
     discipline_ids: list[UUID]
     portfolio_id: UUID
@@ -850,6 +851,7 @@ class AiSimulationOverviewResponse(BaseModel):
             market_value=overview.market_value,
             total_equity=overview.total_equity,
             cumulative_pnl=overview.cumulative_pnl,
+            cumulative_return_percent=overview.cumulative_return_percent,
             daily_pnl=overview.daily_pnl,
             month_to_date_pnl=overview.month_to_date_pnl,
             max_positions=portfolio.max_positions,

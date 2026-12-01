@@ -199,6 +199,12 @@ class AiSimulationOverview:
     notices: tuple[str, ...] = ()
     decision_reports: tuple[AiSimulationDecisionReport, ...] = ()
 
+    @property
+    def cumulative_return_percent(self) -> Decimal | None:
+        if self.portfolio.initial_capital <= 0:
+            return None
+        return self.cumulative_pnl / self.portfolio.initial_capital * Decimal("100")
+
     def __post_init__(self) -> None:
         if self.observed_at.tzinfo is None:
             raise ValueError("overview observation must be timezone-aware")
