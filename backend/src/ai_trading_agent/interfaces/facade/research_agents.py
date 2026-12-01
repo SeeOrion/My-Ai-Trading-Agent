@@ -86,6 +86,17 @@ async def run_research(app, account, instrument, strategies, *, kind, position=N
 
         if name == "quote":
             value = asdict(await latest_quote(instrument))
+        elif name == "financials" and instrument.market.value == "a_share" and instrument.instrument_type.value == "equity":
+            value = asdict(await watchlist_financial_detail(instrument))
+        elif name == "news" and instrument.instrument_type.value == "equity":
+            from ai_trading_agent.interfaces.facade.news_research import instrument_news_research
+            query = ResearchRequest(symbol=instrument.symbol, market=instrument.market, instrument_type=instrument.instrument_type)
+            news = await instrument_news_research(instrument, query.news_sources)
+            value = {"source": news.get("source"), "direct": (news.get("instrument") or {}).get("evidence", [])[:4],
+                     "industry": (news.get("industry") or {}).get("evidence", [])[:2],
+                     "market": (news.get("market") or {}).get("evidence", [])[:2], "limitations": news.get("limitations", [])}
+            if not value["direct"] and not value["industry"]:
+                raise ValueError("no instrument or industry news evidence")
         elif name == "technical":
             study = await technical_study(
                 TechnicalRequest(
@@ -114,13 +125,6 @@ async def run_research(app, account, instrument, strategies, *, kind, position=N
             value = getattr(report, field)
             if not value:
                 raise ValueError("data unavailable")
-            if (
-                name == "financials"
-                and instrument.market.value == "a_share"
-                and instrument.instrument_type.value == "equity"
-            ):
-                detail = await watchlist_financial_detail(instrument)
-                value = {"statements": asdict(detail), "summary": value}
             if name == "news":
                 value = {
                     "source": value.get("source"),
