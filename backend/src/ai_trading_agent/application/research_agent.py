@@ -70,7 +70,8 @@ class ResearchAgent:
         import json
 
         queries = {}
-        for _ in range(self.limits.rounds):
+        feedback = []
+        for round_index in range(self.limits.rounds):
             if not await permitted():
                 result.status = "disabled"
                 return
@@ -78,7 +79,11 @@ class ResearchAgent:
             if remaining <= 0:
                 result.status = "token_limit"
                 return
-            step = await self.model.step(context, list(result.trace), token_budget=remaining)
+            step = await self.model.step(
+                {**context, "review_feedback": feedback[-2:],
+                 "remaining_rounds": self.limits.rounds - round_index,
+                 "available_tools": list(self.tools)},
+                list(result.trace), token_budget=remaining)
             result.steps.append({"at": datetime.now(UTC).isoformat(), "response": step})
             consumed = step.get("total_tokens")
             if not isinstance(consumed, int) or isinstance(consumed, bool) or consumed < 0:
@@ -92,7 +97,19 @@ class ResearchAgent:
                 result.status = "disabled"
                 return
             if step.get("action") == "finish":
-                result.report = self.validate_report(step["report"], result.trace)
+                if step.get("report", {}).get("status") == "insufficient_evidence":
+                    result.status = "insufficient_evidence"
+                    return
+                try:
+                    result.report = self.validate_report(step["report"], result.trace)
+                except (ValueError, KeyError, TypeError) as error:
+                    # Validation feedback is control context, never source evidence.
+                    feedback.append("报告未通过结构/引用审核，请补查或修正；无法补齐则返回 insufficient_evidence。" + type(error).__name__)
+                    result.steps[-1]["validation"] = "rejected"
+                    if round_index + 1 == self.limits.rounds:
+                        result.status = "insufficient_evidence"
+                        return
+                    continue
                 result.status = "completed"
                 return
             name, arguments = step.get("tool"), step.get("arguments")
@@ -111,10 +128,13 @@ class ResearchAgent:
             }
             result.trace.append(event)
             try:
-                event["evidence"] = await self.tools[name](arguments)
+                async with asyncio.timeout(min(15, self.limits.timeout_seconds / 2)):
+                    event["evidence"] = await self.tools[name](arguments)
                 event["status"] = "completed"
-            except Exception:
+            except Exception as error:
                 event["status"] = "unavailable"
+                event["error_type"] = type(error).__name__
+                event["guidance"] = "此查询不可用；请选择其他证据工具或报告缺口，不视为利空。"
             event["completed_at"] = datetime.now(UTC).isoformat()
         result.status = "round_limit"
 

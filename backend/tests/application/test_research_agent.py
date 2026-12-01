@@ -27,7 +27,11 @@ async def test_timeout_retains_trace_without_a_score():
     from ai_trading_agent.application.research_agent import AgentLimits
 
     model = AsyncMock()
-    model.step.return_value = {"total_tokens": 1, "action": "tool", "tool": "news", "arguments": {}}
+    async def step(*args, **kwargs):
+        if kwargs.get("token_budget") == 6000:
+            return {"total_tokens": 1, "action": "tool", "tool": "news", "arguments": {}}
+        await asyncio.Event().wait()
+    model.step.side_effect = step
 
     async def tool(arguments):
         await asyncio.Event().wait()
@@ -189,3 +193,24 @@ def test_evidence_validation_rejects_fabricated_citations_and_risk_quotes():
     ]
     with pytest.raises(InsufficientEvidence):
         validate_agent_report(report, trace)
+
+
+@pytest.mark.asyncio
+async def test_invalid_report_can_collect_evidence_and_revise():
+    from ai_trading_agent.domain.service.agent_evidence import InsufficientEvidence
+    model = AsyncMock()
+    model.step.side_effect = [
+        {"total_tokens": 1, "action": "finish", "report": {}},
+        {"total_tokens": 1, "action": "tool", "tool": "news", "arguments": {}},
+        {"total_tokens": 1, "action": "finish", "report": {"recommendation": "wait"}},
+    ]
+    def validate(report, trace):
+        if not trace:
+            raise InsufficientEvidence("missing source")
+        return report
+    tool = AsyncMock(return_value={"source": "fixture"})
+    result = await ResearchAgent(model, {"news": tool}, validate_report=validate).run({}, permitted=AsyncMock(return_value=True))
+    assert result.status == "completed" and result.report["recommendation"] == "wait"
+    assert model.step.call_args_list[1].args[0]["review_feedback"]
+    assert result.steps[0]["validation"] == "rejected"
+    assert len(result.trace) == 1
