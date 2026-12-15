@@ -318,9 +318,10 @@ A 股：腾讯公开行情（有界重试） → Hithink Finance → Futu OpenD
 ### 总览入场候选与 AI 模拟卖出计划（`adaptive_v2`）
 
 总览组件 `frontend/src/BestEntryPanel.tsx` 调用只读 `GET /api/v1/market/best-entries?market=a_share`。
-接口位于 `interfaces/facade/ai_simulation.py::best_entry_candidates`，与模拟买入共用 `assess_entry_candidate`。
+接口位于 `interfaces/facade/ai_simulation.py::best_entry_candidates`，与模拟买入共用 `_stock_pool` 和 `_assess_entry_rules`。
+[股票复排与历史对照](docs/stock-selection.md) 的核心为 `domain/service/stock_selection.py`，分位数与秩相关共用 `domain/ability/factors.py`。离线复算入口为 `backend/scripts/compare_stock_selection.py`，编排位于 `application/selection_replay.py`。
 先从有界研究样本排名取前十，再按账户/所选策略/个人纪律/因子/有效行情检查，最多返回三只；不保证凑满。
-已有账户使用其现金、槽位及策略，各候选独立评估；没有账户使用内存中的 10 万本金预览，绝不写账户或订单。
+同市场恰有一个股票账户时使用其现金、槽位、策略和复排参数。其余情况使用内存中的 10 万本金预览，不写账户或订单。
 页面可切换三个股票市场，展示报价时间、数据来源、缺失因子数与未入选原因；候选不是全市场最优保证。
 
 权威机构并不存在适用于所有标的的“保证卖点”。当前版本将经典价格风控、波动自适应和多证据确认组合为确定性规则：

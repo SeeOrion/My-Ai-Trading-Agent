@@ -19,6 +19,9 @@
 | 配置 | 默认值 | 含义 |
 | --- | --- | --- |
 | position_enabled | false | 可选持仓检验 |
+| stock_factor_weight | 0.10 | [股票复排](stock-selection.md)的因子组权重上限 |
+| small_cap_penalty | 0 | 样本内低市值最多扣分 |
+| stock_research_limit | 3 | 每轮最多进入买入研究的股票数 |
 | workflow_weight / research_weight | 0.6 / 0.4 | 两项之和必须为 1 |
 | entry_threshold | 70 | 综合评分门槛 |
 | holding_days | 20 | 研究预期持有周期 |
