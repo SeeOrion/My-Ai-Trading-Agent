@@ -176,3 +176,22 @@ header { gap: 16px; margin-bottom: 18px; } h1 { margin-bottom: 5px; font-size: c
 .best-entry-excluded { margin: 12px 0; font-size: 14px; }
 .best-entry-excluded summary, .ai-exit-protection summary { cursor: pointer; }
 @media (max-width: 1000px) { .best-entry-grid { grid-template-columns: 1fr; } }
+
+.selection-settings, .selection-detail {
+  min-width: 0;
+  border: 1px solid #dce5f0;
+  border-radius: 9px;
+  padding: 12px 16px;
+  background: #f7faff;
+  margin: 14px 0;
+}
+.selection-settings legend { padding: 0 6px; font-weight: 650; }
+.selection-settings .ai-simulation-controls {
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  margin: 12px 0;
+}
+.selection-settings p { margin: 0; }
+.selection-settings input { min-width: 0; width: 100%; }
+.selection-detail { display: grid; gap: 8px; font-size: 14px; }
+.selection-detail .tag { margin: 0; }
+.selection-settings small, .selection-detail small { line-height: 1.6; color: #526178; }

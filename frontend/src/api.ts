@@ -1,8 +1,20 @@
 export type Market = "a_share" | "hong_kong" | "united_states" | "fund";
 export interface AgentSettings {
+  stock_factor_weight: string; small_cap_penalty: string; stock_research_limit: number;
   position_enabled: boolean; workflow_weight: string; research_weight: string;
   entry_threshold: string; holding_days: number; validity_seconds: number; max_price_move: string;
   rounds: number; tokens: number; timeout_seconds: number; repeated_queries: number;
+}
+export interface StockSelectionAudit {
+  initial_rank: number;
+  rank: number;
+  sample_size: number;
+  initial_score: string;
+  factor_weight: string;
+  bars_through: string | null;
+  groups: Record<string, string>;
+  size_percentile: string | null;
+  size_penalty: string;
 }
 export interface AgentAudit {
   audit_id: string; symbol: string; kind: string; status: string; created_at: string; tokens: number;
@@ -11,7 +23,7 @@ export interface AgentAudit {
     risks: Array<{text: string; severity: string; source_quote: string}>; data_gaps: string[];
     dimensions: Record<string, {score: string; weight: string; text: string}> };
   trace: Array<{tool: string; status: string; started_at: string; evidence?: {source: string; retrieved_at: string; data: string}}>;
-  rule_review: {action: string; blockers?: string[]; workflow_score?: string; research_score?: string; combined_score?: string};
+  rule_review: {action: string; selection?: StockSelectionAudit | null; blockers?: string[]; workflow_score?: string; research_score?: string; combined_score?: string};
 }
 export const fetchAgentSettings = (id: string) => request<{generation: number; settings: AgentSettings}>(`/api/v1/ai-simulation/accounts/${id}/agent-settings`);
 export const saveAgentSettings = (id: string, settings: AgentSettings) => request<{generation: number; settings: AgentSettings}>(`/api/v1/ai-simulation/accounts/${id}/agent-settings`, {method: "PUT", body: JSON.stringify(settings)});

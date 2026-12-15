@@ -1,11 +1,27 @@
 import { useEffect, useState } from "react";
-import { AgentSettings, AgentAudit, fetchAgentSettings, saveAgentSettings, fetchAgentAudits } from "./api";
+import { AgentSettings, StockSelectionAudit, AgentAudit, fetchAgentSettings, saveAgentSettings, fetchAgentAudits } from "./api";
 
 const labels: Record<string,string> = {completed:"完成", failed:"失败", timeout:"超时", insufficient_evidence:"证据不足", disabled:"已关闭或配置变化", token_limit:"达到用量上限", round_limit:"达到轮数上限", repeat_limit:"重复查询受限", usage_unknown:"用量未报告", invalid_tool:"工具参数无效", buy:"买入", skip:"跳过", hold:"持有", reduce:"减仓", exit:"退出", wait:"暂缓", pending:"等待规则审核", approved:"规则审核通过", full_exit:"清仓", partial_exit:"减仓", intact:"假设成立", weakened:"假设削弱", invalidated:"假设失效", unverifiable:"无法验证", event_veracity:"事件可信度", earnings_persistence:"盈利持续性", thesis_resilience:"假设抗风险性", quote:"行情", financials:"财务", news:"新闻", capital_flow:"资金流", factors:"因子", technical:"技术指标", position:"持仓检验", critical:"关键风险", major:"重大风险", minor:"一般风险"};
 Object.assign(labels, {running:"研究中", cancelled:"已取消", unavailable:"数据暂不可用"});
 const label = (value: string) => labels[value] ?? value;
 
-export function AgentSettingsPanel({ accountId }: {accountId: string}) {
+function SelectionDetail({ data }: { data: StockSelectionAudit }) {
+  const groups = Object.entries(data.groups);
+  return <div className="selection-detail">
+    <strong>行情第 {data.initial_rank} 名 → 复排第 {data.rank} 名</strong>
+    <span>可比样本 {data.sample_size} 只 · 行情分 {Number(data.initial_score).toFixed(1)} · 因子实际权重 {(Number(data.factor_weight) * 100).toFixed(1)}%</span>
+    {groups.length > 0 ? <div className="ai-factor-context">
+      {groups.map(([name, value]) => <span className="tag info" key={name}>{name} {Number(value).toFixed(1)}</span>)}
+    </div> : <span>可比因子不足，沿用行情分后再考虑规模调整。</span>}
+    <small>
+      {!data.bars_through ? "收盘日未确认" : "日线截至 " + data.bars_through}
+      {" · "}{data.size_percentile === null ? "规模数据不足" :
+        `样本内市值第 ${Number(data.size_percentile).toFixed(1)} 百分位，扣 ${Number(data.size_penalty).toFixed(2)} 分`}
+    </small>
+  </div>;
+}
+
+export function AgentSettingsPanel({ accountId, isStock }: {accountId: string; isStock: boolean}) {
   const [config, setConfig] = useState<AgentSettings | null>(null);
   const [audits, setAudits] = useState<AgentAudit[]>([]);
   const [message, setMessage] = useState("");
@@ -13,6 +29,14 @@ export function AgentSettingsPanel({ accountId }: {accountId: string}) {
   useEffect(() => { let active = true; Promise.all([fetchAgentSettings(accountId), fetchAgentAudits(accountId)]).then(([c,a]) => {if(active){setConfig(c.settings);setAudits(a);}}).catch(() => {if(active)setMessage("研究配置暂不可用，请重新打开账户设置。");}); return () => {active=false;}; }, [accountId]);
   async function save(disable = false) {
     if (!config) return;
+    if (isStock && !disable && (
+      config.stock_factor_weight === "" || Number(config.stock_factor_weight) < 0 || Number(config.stock_factor_weight) > 1 ||
+      config.small_cap_penalty === "" || Number(config.small_cap_penalty) < 0 || Number(config.small_cap_penalty) > 10 ||
+      !Number.isInteger(config.stock_research_limit) || config.stock_research_limit < 1 || config.stock_research_limit > 10
+    )) {
+      setMessage("因子权重须在 0% 到 100% 之间，规模扣分须在 0 到 10 分之间，每轮研究 1 到 10 只股票。");
+      return;
+    }
     setBusy(true);
     try {
       const next = disable ? {...(await fetchAgentSettings(accountId)).settings, position_enabled:false} : config;
@@ -23,6 +47,25 @@ export function AgentSettingsPanel({ accountId }: {accountId: string}) {
   if (!config) return <p>{message || "正在读取研究配置…"}</p>;
   const fields: Array<[keyof AgentSettings,string,number,number,number]> = [["workflow_weight","基础评分权重",0,1,.05],["research_weight","研究评分权重",0,1,.05],["entry_threshold","综合评分门槛",0,100,1],["holding_days","预期持有天数",1,3650,1],["max_price_move","研究期间允许价格偏移（0.02=2%）",0,.1,.005],["validity_seconds","研究与报价有效期（秒）",30,1800,30],["rounds","最多研究轮数",2,10,1],["tokens","每次研究 Token 预算",1000,20000,1000],["timeout_seconds","研究超时（秒）",5,90,5],["repeated_queries","相同查询最多次数",1,2,1]];
   return <section className="panel"><h3>本账户研究 Agent</h3><p>买入研究固定启用。评分为研究尺度，权重与门槛是待验证参数，不代表盈利概率；个人纪律、资金及仓位约束独立执行。</p>
+    {isStock && <fieldset className="selection-settings">
+      <legend>股票候选排序</legend>
+      <p>行情前十中按可比因子重新排序，再依次提交买入研究。这里的权重只影响基础分。</p>
+      <div className="ai-simulation-controls">
+        <label>因子权重上限（%）
+          <input type="number" min={0} max={100} step={1} value={config.stock_factor_weight === "" ? "" : Number((Number(config.stock_factor_weight) * 100).toFixed(4))}
+            onChange={e => setConfig({...config, stock_factor_weight: e.target.value === "" ? "" : String(Number(e.target.value) / 100)})} />
+        </label>
+        <label>小市值最多扣分
+          <input type="number" min={0} max={10} step={0.5} value={config.small_cap_penalty}
+            onChange={e => setConfig({...config, small_cap_penalty: e.target.value})} />
+        </label>
+        <label>每轮最多研究股票数
+          <input type="number" min={1} max={10} step={1} value={config.stock_research_limit || ""}
+            onChange={e => setConfig({...config, stock_research_limit: Number(e.target.value)})} />
+        </label>
+      </div>
+      <small>每个因子至少需要 5 只可比股票，少于 3 组时自动降低权重。规模扣分仅针对样本内市值最低的 20%，缺失时跳过。前两项都设为 0 可沿用行情排序。</small>
+    </fieldset>}
     <label className="check"><input type="checkbox" checked={config.position_enabled} onChange={e=>setConfig({...config,position_enabled:e.target.checked})}/>启用持仓假设检验（保存后生效）</label>
     <button className="secondary" disabled={busy} onClick={()=>void save(true)}>立即关闭持仓检验</button>
     <div className="ai-simulation-controls">{fields.map(([key,title,min,max,step])=><label key={key}>{title}<input type="number" min={min} max={max} step={step} value={String(config[key])} onChange={e=>setConfig({...config,[key]:typeof config[key]==="number"?Number(e.target.value):e.target.value})}/></label>)}</div>
@@ -31,6 +74,7 @@ export function AgentSettingsPanel({ accountId }: {accountId: string}) {
     {!audits.length&&<p>尚无研究记录；下一轮模拟会记录候选研究与规则审核结果。</p>}
     {audits.map(a=><details key={a.audit_id}><summary>{a.symbol} · {a.kind==="buy"?"买入研究":"持仓检验"} · {label(a.status)} · {label(a.rule_review.action)} · {new Date(a.created_at).toLocaleString()}</summary>
       <p>基础分 {a.rule_review.workflow_score??"—"} / 研究分 {a.rule_review.research_score??a.report?.score??"—"} / 综合分 {a.rule_review.combined_score??"—"} · 用量 {a.tokens}</p>
+      {a.rule_review.selection && <SelectionDetail data={a.rule_review.selection} />}
       {a.rule_review.blockers?.map((b,i)=><p key={i}>{b}</p>)}
       {a.report&&<><p>买入假设：{a.report.thesis.text}</p><p>{label(a.report.thesis_state)} · 建议{label(a.report.recommendation)}</p>{Object.entries(a.report.dimensions).map(([key,d])=><p key={key}>{label(key)}：{d.score}，权重 {d.weight} · {d.text}</p>)}{a.report.support.map((s,i)=><p key={"s"+i}>支持：{s.text}</p>)}{a.report.opposition.map((s,i)=><p key={"o"+i}>反对：{s.text}</p>)}{a.report.risks.map((r,i)=><p key={"r"+i}>{label(r.severity)}：{r.text}<br/>原文依据：{r.source_quote}</p>)}{a.report.data_gaps.map((s,i)=><p key={"g"+i}>缺口：{s}</p>)}</>}
       <p>查询记录：{a.trace.map(t=>`${label(t.tool)}（${label(t.status)}，${new Date(t.started_at).toLocaleTimeString()}）`).join(" → ")}</p>
