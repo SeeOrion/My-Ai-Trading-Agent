@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Protocol
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+from zoneinfo import ZoneInfo
 
 from ai_trading_agent.infrastructure.config.providers import HithinkFinanceSettings
 
@@ -94,12 +95,9 @@ def non_negative_decimal(value: object, field: str) -> Decimal:
 
 
 def date_from_milliseconds(value: object, field: str) -> date | None:
-    if value is None:
-        return None
-    try:
-        return datetime.fromtimestamp(int(value) / 1000, tz=UTC).date()
-    except (TypeError, ValueError, OSError) as error:
-        raise HithinkFinanceServiceError(f"invalid {field}") from error
+    """Mainland session and disclosure dates are encoded at local midnight."""
+    instant = datetime_from_milliseconds(value, field)
+    return instant.astimezone(ZoneInfo("Asia/Shanghai")).date() if instant else None
 
 
 def datetime_from_milliseconds(value: object, field: str) -> datetime | None:

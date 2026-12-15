@@ -420,8 +420,13 @@ async def _disclosed_snapshot(instrument: Instrument, cutoff: date) -> Financial
     cached = _selection_financials.get(instrument)
     if cached is not None and cached[0] == cutoff:
         return cached[1]
-    provider = HithinkAshareResearchProvider(HithinkFinanceSettings.from_environment())
-    snapshot = await asyncio.wait_for(provider.get_financial_snapshot(instrument), timeout=6)
+    settings = HithinkFinanceSettings.from_environment()
+    provider = HithinkAshareResearchProvider(settings)
+    # The provider resolves the report period before requesting the indicators.
+    snapshot = await asyncio.wait_for(
+        provider.get_financial_snapshot(instrument),
+        timeout=min(17, 2 * settings.timeout_seconds + 1),
+    )
     if snapshot.instrument != instrument or snapshot.announced_on > cutoff:
         return None
     if len(_selection_financials) >= 64:
@@ -439,57 +444,58 @@ async def builtin_factor_analysis(
     include_quality: bool = False,
 ) -> dict[str, object]:
     """Collect bounded inputs and return the ten-factor analysis without hiding gaps."""
-    bars = ()
-    technical_source: str | None = None
     notices: list[str] = []
-    try:
-        load_runtime_environment()
-        if _is_exchange_etf(instrument):
-            provider = HithinkFundHistoricalBarsProvider(HithinkFinanceSettings.from_environment())
-        elif instrument.market is Market.A_SHARE:
-            provider = HithinkAshareHistoricalBarsProvider(
-                HithinkFinanceSettings.from_environment()
-            )
-        elif instrument.market is Market.FUND:
-            provider = None
-        else:
-            provider = FutuHistoricalBarsProvider(FutuSettings.from_environment())
-        if provider is None:
-            notices.append("场外基金暂无真实 OHLCV，价格类因子不可用。")
-        else:
-            fetched = await provider.get_daily_bars(instrument, limit=90)
+
+    async def price_inputs():
+        if instrument.market is Market.FUND:
+            return (), None, "场外基金暂无真实 OHLCV，价格类因子不可用。"
+        try:
+            provider = historical_bars_provider(instrument)
+            fetched = await asyncio.wait_for(provider.get_daily_bars(instrument, limit=90), 17)
             if bars_through is not None:
                 fetched = tuple(b for b in fetched if b.session_date <= bars_through)
                 dates = {b.session_date for b in fetched}
                 if (len(dates) != len(fetched) or bars_through not in dates
                         or any(b.instrument != instrument or b.close_price <= 0 for b in fetched)):
-                    notices.append("日线有误或未更新至最近收盘，价格因子暂缺。")
-                    fetched = ()
-            bars = fetched
-            technical_source = provider.name
-    except Exception as error:
-        notices.append(f"日线因子输入暂不可用：{error}")
+                    return (), None, "日线有误或未更新至最近收盘，价格因子暂缺。"
+            return fetched, provider.name, None
+        except Exception:
+            return (), None, "日线因子输入暂不可用。"
 
-    pe_ttm = None
-    pb_mrq = None
-    valuation_source: str | None = None
-    if instrument.market is Market.A_SHARE:
+    async def valuation_inputs():
+        if instrument.market is not Market.A_SHARE:
+            return None, None
         try:
             provider = HithinkAshareValuationProvider(HithinkFinanceSettings.from_environment())
-            valuation = await provider.get_valuation_snapshot(instrument)
-            pe_ttm = valuation.pe_ttm
-            pb_mrq = valuation.pb_mrq
-            valuation_source = valuation.source
-        except Exception as error:
-            notices.append(f"估值因子输入暂不可用：{error}")
-
-    if (include_quality and bars_through and bars_through != date.min
-            and financial_snapshot is None and instrument.market is Market.A_SHARE
-            and instrument.instrument_type is InstrumentType.EQUITY):
-        try:
-            financial_snapshot = await _disclosed_snapshot(instrument, bars_through)
+            return await asyncio.wait_for(provider.get_valuation_snapshot(instrument), 17), None
         except Exception:
-            notices.append("未取得已披露年报，净资产收益率记为缺失。")
+            return None, "估值因子输入暂不可用。"
+
+    async def quality_inputs(existing):
+        if (not include_quality or not bars_through or bars_through == date.min
+                or existing is not None or instrument.market is not Market.A_SHARE
+                or instrument.instrument_type is not InstrumentType.EQUITY):
+            return existing, None
+        try:
+            result = await _disclosed_snapshot(instrument, bars_through)
+        except Exception:
+            result = None
+        if result is None:
+            return None, "未取得已披露年报，净资产收益率记为缺失。"
+        return result, None
+
+    # Independent data gaps must not discard successful results from another
+    # source. Keep even the news preview (25s) within the 45s preparation limit.
+    prices, valuation_result, financial_result = await asyncio.gather(
+        price_inputs(), valuation_inputs(), quality_inputs(financial_snapshot),
+    )
+    bars, technical_source, price_notice = prices
+    valuation, valuation_notice = valuation_result
+    financial_snapshot, financial_notice = financial_result
+    notices.extend(n for n in (price_notice, valuation_notice, financial_notice) if n)
+    pe_ttm = valuation.pe_ttm if valuation else None
+    pb_mrq = valuation.pb_mrq if valuation else None
+    valuation_source = valuation.source if valuation else None
 
     sentiment_score = None
     sentiment_source = None
