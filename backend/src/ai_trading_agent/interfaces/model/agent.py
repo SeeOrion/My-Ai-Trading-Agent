@@ -1,6 +1,7 @@
 """Account-scoped agent settings; defaults are experimental, not return probabilities."""
 
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -14,6 +15,8 @@ from ai_trading_agent.domain.service.stock_selection import (
 class AgentSettings(BaseModel):
     model_config = {"extra": "forbid"}
     position_enabled: bool = False
+    stock_scope: Literal["market", "watchlist", "custom"] = "market"
+    stock_symbols: tuple[str, ...] = Field(default=(), max_length=300)
     stock_factor_weight: Decimal = Field(default=DEFAULT_FACTOR_WEIGHT, ge=0, le=1)
     small_cap_penalty: Decimal = Field(default=DEFAULT_SIZE_PENALTY, ge=0, le=10)
     stock_research_limit: int = Field(default=3, ge=1, le=10)
@@ -30,6 +33,8 @@ class AgentSettings(BaseModel):
 
     @model_validator(mode="after")
     def weights(self):
+        if self.stock_scope == "custom" and not self.stock_symbols:
+            raise ValueError("指定股票池至少需要一只股票")
         if self.workflow_weight + self.research_weight != 1:
             raise ValueError("两项权重之和必须为 1")
         return self

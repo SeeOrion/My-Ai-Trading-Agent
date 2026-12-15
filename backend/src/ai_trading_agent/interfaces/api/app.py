@@ -3,16 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from ai_trading_agent.interfaces.model.agent import AgentSettings
-from ai_trading_agent.infrastructure.repo.llm_usage import SqlAlchemyLLMUsageRepository
-from ai_trading_agent.infrastructure.rpc.llm_usage import usage_sink, usage_feature
-from ai_trading_agent.interfaces.facade.persistence import private_session_factory
 
 from ai_trading_agent.application.disciplines import (
     ListDisciplinesHandler,
@@ -33,15 +29,17 @@ from ai_trading_agent.infrastructure.config.providers import (
     ClosingPlanSchedulerSettings,
     WatchlistAnalysisSettings,
 )
+from ai_trading_agent.infrastructure.repo.llm_usage import SqlAlchemyLLMUsageRepository
+from ai_trading_agent.infrastructure.rpc.llm_usage import usage_feature, usage_sink
 from ai_trading_agent.interfaces.adapter.environment import load_runtime_environment
 from ai_trading_agent.interfaces.facade.ai_simulation import (
-    ai_simulation_repository,
-    create_simulation_account,
-    delete_simulation_account,
     AiSimulationRunRequest,
     ai_simulation_overview,
+    ai_simulation_repository,
     ai_simulation_runs,
     best_entry_candidates,
+    create_simulation_account,
+    delete_simulation_account,
     run_ai_simulation,
     run_scheduled_ai_simulations,
     update_ai_simulation_settings,
@@ -59,6 +57,7 @@ from ai_trading_agent.interfaces.facade.disciplines import (
 from ai_trading_agent.interfaces.facade.instruments import resolve_instrument_identity
 from ai_trading_agent.interfaces.facade.market_assistant import answer_market_question
 from ai_trading_agent.interfaces.facade.market_brief import post_market_brief
+from ai_trading_agent.interfaces.facade.persistence import private_session_factory
 from ai_trading_agent.interfaces.facade.portfolio import (
     closing_price_repository,
     get_watchlist_item,
@@ -84,12 +83,14 @@ from ai_trading_agent.interfaces.facade.research_workspace import (
     today_candidates,
     watchlist_financial_detail,
 )
+from ai_trading_agent.interfaces.facade.stock_universe import stock_symbol, warm_stock_universes
 from ai_trading_agent.interfaces.facade.watchlist_analysis import (
     latest_watchlist_analyses,
     latest_watchlist_analysis,
     refresh_all_watchlist_analyses,
     refresh_watchlist_analysis,
 )
+from ai_trading_agent.interfaces.model.agent import AgentSettings
 from ai_trading_agent.interfaces.model.http import (
     DEFAULT_NEWS_SOURCES,
     AiSimulationOverviewResponse,
@@ -182,6 +183,12 @@ def create_app(
             scheduler.start()
             application.state.ai_simulation_scheduler = scheduler
             schedulers.append(scheduler)
+            warmup = RecurringTaskScheduler(
+                lambda: warm_stock_universes(application), 600,
+                run_immediately=True, align_to_interval_boundary=True,
+            )
+            warmup.start()
+            schedulers.append(warmup)
         try:
             yield
         finally:
@@ -287,9 +294,9 @@ def create_app(
             raise HTTPException(status_code=503, detail=f"市场问答暂不可用：{error}") from error
 
     @app.get("/api/v1/market/best-entries", tags=["market"])
-    async def get_best_entries(market: Market) -> dict[str, object]:
+    async def get_best_entries(market: Market, refresh: bool = False) -> dict[str, object]:
         try:
-            return await best_entry_candidates(app, market)
+            return await best_entry_candidates(app, market, refresh=refresh)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
         except Exception as error:
@@ -308,7 +315,7 @@ def create_app(
         refresh: bool = False,
     ) -> CandidateScreenResponse:
         try:
-            screen, refreshed_at = await today_candidates(market, ranking, refresh=refresh)
+            screen, refreshed_at = await today_candidates(market, ranking, app=app, refresh=refresh)
             sources = tuple(dict.fromkeys(item.observation.source for item in screen.candidates))
             return CandidateScreenResponse(
                 market=market,
@@ -316,12 +323,8 @@ def create_app(
                 candidates=[CandidateResponse.from_domain(item) for item in screen.candidates],
                 universe_size=screen.universe_size,
                 refreshed_at=refreshed_at.isoformat(),
-                source=" + ".join(sources),
-                coverage=(
-                    "已筛选预设高流动性股票研究样本；腾讯失败时，"
-                    "A 股自动降级至同花顺/Futu，港美股自动降级至 Futu。"
-                    "并非全市场扫描；不包含逐股基本面、资金流、期权或关联新闻。"
-                ),
+                source=" + ".join(sources) or "暂无有效报价",
+                coverage=screen.coverage,
                 disclaimer="候选仅用于研究与复核，不构成买入、卖出或自动交易指令。",
             )
         except Exception as error:
@@ -572,7 +575,15 @@ def create_app(
 
     @app.put("/api/v1/ai-simulation/accounts/{portfolio_id}/agent-settings", tags=["ai-simulation"])
     async def put_agent_settings(portfolio_id: UUID, config: AgentSettings):
-        await require_agent_account(portfolio_id)
+        account = await require_agent_account(portfolio_id)
+        if config.stock_scope == "custom":
+            try:
+                symbols = tuple(dict.fromkeys(
+                    stock_symbol(s, Market(account.market)) for s in config.stock_symbols
+                ))
+                config = config.model_copy(update={"stock_symbols": symbols})
+            except ValueError as exc:
+                raise HTTPException(422, detail=str(exc)) from exc
         from ai_trading_agent.interfaces.facade.research_agents import repository
         generation = await repository(app).save_config(portfolio_id, config.model_dump(mode="json"))
         return {"generation": generation, "settings": config.model_dump(mode="json")}

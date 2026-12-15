@@ -21,11 +21,10 @@ from ai_trading_agent.application.candidates import (
     RankMarketCandidates,
     RankMarketCandidatesHandler,
 )
+from ai_trading_agent.application.dynamic_selection import PoolUnavailable
 from ai_trading_agent.application.funds import GetFundResearchHandler
 from ai_trading_agent.application.market_scans import (
     GetLatestMarketScanHandler,
-    PurgeExpiredMarketDataHandler,
-    RunMarketScanHandler,
 )
 from ai_trading_agent.application.news import ResilientLatestNewsHandler
 from ai_trading_agent.application.ports import MarketCandidateProvider, MarketDataProvider
@@ -55,7 +54,6 @@ from ai_trading_agent.infrastructure.config.providers import (
     AShareQuoteFailoverSettings,
     FutuSettings,
     HithinkFinanceSettings,
-    MarketScanSettings,
     ProviderConfigurationError,
     TencentQuoteSettings,
     TushareSettings,
@@ -64,7 +62,6 @@ from ai_trading_agent.infrastructure.repo.market_scans import SqlAlchemyMarketSc
 from ai_trading_agent.infrastructure.repo.strategies import SqlAlchemyStrategyProfileRepository
 from ai_trading_agent.infrastructure.rpc.akshare_news import AkshareNewsProvider
 from ai_trading_agent.infrastructure.rpc.futu_market import FutuMarketDataProvider
-from ai_trading_agent.infrastructure.rpc.futu_scanner import FutuMarketScanner
 from ai_trading_agent.infrastructure.rpc.historical_bars import (
     FutuHistoricalBarsProvider,
     HithinkAshareHistoricalBarsProvider,
@@ -85,7 +82,6 @@ from ai_trading_agent.infrastructure.rpc.hithink_watchlist_detail import (
 from ai_trading_agent.infrastructure.rpc.tencent_market import TencentQuoteMarketDataProvider
 from ai_trading_agent.infrastructure.rpc.tushare_market import TushareMarketDataProvider
 from ai_trading_agent.infrastructure.rpc.tushare_research import TushareResearchProvider
-from ai_trading_agent.infrastructure.rpc.tushare_scanner import TushareMarketScanner
 from ai_trading_agent.interfaces.adapter.environment import load_runtime_environment
 from ai_trading_agent.interfaces.facade.instruments import resolve_instrument_identity
 from ai_trading_agent.interfaces.facade.persistence import private_session_factory
@@ -221,8 +217,27 @@ async def today_candidates(
     *,
     refresh: bool = False,
     limit: int = 3,
+    app: FastAPI | None = None,
+    config=None,
+    excluded=(),
 ) -> tuple[CandidateScreen, datetime]:
-    """Return a short-lived public-data candidate screen for one market."""
+    """Runtime callers always supply app. Standalone legacy screens are benchmark-only."""
+    if app is not None:
+        from ai_trading_agent.interfaces.facade.stock_universe import allowed_symbols, selection
+
+        try:
+            allowed = await allowed_symbols(app, market, config)
+            return await selection(app).screen(
+                market, ranking, scope=config.stock_scope if config else "market",
+                allowed=allowed, excluded=excluded, limit=limit, refresh=refresh,
+            )
+        except PoolUnavailable as exc:
+            return CandidateScreen((), 0, f"动态股票池暂不可用。{exc} 本轮不新建仓。"), datetime.now(UTC)
+        except Exception:
+            # A scope/calendar/storage outage must not suppress the exit review
+            # already performed for this account, or expose raw provider errors.
+            return CandidateScreen((), 0, "无法核验股票范围或市场数据，本轮不新建仓。"), datetime.now(UTC)
+
     key = (market, ranking, limit)
     now = datetime.now(UTC)
     cached = _candidate_screen_cache.get(key)
@@ -285,36 +300,14 @@ async def _enrich_candidate_names(
     return CandidateScreen(candidates=tuple(candidates), universe_size=screen.universe_size)
 
 
-async def run_market_scan(
-    app: FastAPI,
-    market: Market,
-    *,
-    purge_after_scan: bool = True,
-):  # type: ignore[no-untyped-def]
-    """Compose one market scanner and persist its run without exposing secrets."""
-    load_runtime_environment()
-    settings = MarketScanSettings.from_environment()
-    if market is Market.A_SHARE:
-        provider = TushareMarketScanner(TushareSettings.from_environment())
-    else:
-        provider = FutuMarketScanner(FutuSettings.from_environment(), settings)
-    repository = SqlAlchemyMarketScanRepository(private_session_factory(app))
-    run = await RunMarketScanHandler(provider, repository).handle(market)
-    if purge_after_scan:
-        await PurgeExpiredMarketDataHandler(repository).handle()
-    return run
+async def run_market_scan(app: FastAPI, market: Market):
+    from ai_trading_agent.interfaces.facade.stock_universe import selection
+    return await selection(app).refresh(market)
 
 
 async def latest_market_scan(app: FastAPI, market: Market):  # type: ignore[no-untyped-def]
     repository = SqlAlchemyMarketScanRepository(private_session_factory(app))
     return await GetLatestMarketScanHandler(repository).handle(market)
-
-
-async def run_scheduled_market_scans(app: FastAPI) -> None:
-    for market in Market:
-        await run_market_scan(app, market, purge_after_scan=False)
-    repository = SqlAlchemyMarketScanRepository(private_session_factory(app))
-    await PurgeExpiredMarketDataHandler(repository).handle()
 
 
 async def research(query: ResearchRequest) -> ResearchResponse:

@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI
 
+from ai_trading_agent.application.candidates import CandidateScreen
 from ai_trading_agent.application.strategies import ListStrategiesHandler
 from ai_trading_agent.domain.ability.trading_calendar import TradingCalendarPort
 from ai_trading_agent.domain.aggregate.ai_simulation import (
@@ -37,9 +38,8 @@ from ai_trading_agent.domain.service.ai_simulation import (
     reconfigure_simulation_portfolio,
 )
 from ai_trading_agent.domain.service.discipline_entry import disciplined_entry_blockers
-from ai_trading_agent.domain.service.stock_selection import comparable_screen, rank_stocks
-from ai_trading_agent.domain.service.simulation_failure import simulation_failure_message
 from ai_trading_agent.domain.service.factor_analysis import analyze_builtin_factors
+from ai_trading_agent.domain.service.market_universe import SHORTLIST_LIMIT
 from ai_trading_agent.domain.service.simulated_execution import (
     estimate_simulated_execution,
     minimum_trade_unit,
@@ -51,12 +51,21 @@ from ai_trading_agent.domain.service.simulation_exit import (
     evaluate_simulation_exit,
     review_exit_plan,
 )
+from ai_trading_agent.domain.service.simulation_failure import simulation_failure_message
+from ai_trading_agent.domain.service.stock_selection import comparable_screen, rank_stocks
 from ai_trading_agent.infrastructure.market_data.exchange_calendar import ExchangeTradingCalendar
 from ai_trading_agent.infrastructure.repo.ai_simulation import SqlAlchemyAiSimulationRepository
-from ai_trading_agent.interfaces.facade.disciplines import evaluate_active_disciplines, get_discipline
+from ai_trading_agent.interfaces.facade.disciplines import (
+    evaluate_active_disciplines,
+    get_discipline,
+)
+from ai_trading_agent.interfaces.facade.etf_simulation import etf_candidates
 from ai_trading_agent.interfaces.facade.instruments import resolve_instrument_identity
 from ai_trading_agent.interfaces.facade.persistence import private_session_factory
-from ai_trading_agent.interfaces.facade.portfolio import paper_portfolio_overview, closing_price_repository
+from ai_trading_agent.interfaces.facade.portfolio import (
+    closing_price_repository,
+    paper_portfolio_overview,
+)
 from ai_trading_agent.interfaces.facade.research_workspace import (
     builtin_factor_analysis,
     historical_bars_provider,
@@ -67,7 +76,6 @@ from ai_trading_agent.interfaces.facade.research_workspace import (
 )
 from ai_trading_agent.interfaces.model.agent import AgentSettings
 from ai_trading_agent.interfaces.model.http import ResearchRequest
-from ai_trading_agent.interfaces.facade.etf_simulation import etf_candidates
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,8 +119,8 @@ async def create_simulation_account(app: FastAPI, request: AiSimulationRunReques
 
 
 async def run_ai_simulation(app: FastAPI, request: AiSimulationRunRequest) -> AiSimulationOverview:
-    from ai_trading_agent.infrastructure.rpc.llm_usage import usage_sink
     from ai_trading_agent.infrastructure.repo.llm_usage import SqlAlchemyLLMUsageRepository
+    from ai_trading_agent.infrastructure.rpc.llm_usage import usage_sink
 
     async def persist_usage(event):
         await SqlAlchemyLLMUsageRepository(private_session_factory(app)).record(event)
@@ -214,7 +222,7 @@ async def _run_ai_simulation(app: FastAPI, request: AiSimulationRunRequest) -> A
     discipline_notices = (*discipline_notices, *agent_notices)
     existing_symbols = held_at_start | {item.instrument.symbol for item in positions}
     notices: list[str] = [
-        "AI 模拟组合仅在预设高流动性研究样本中筛选，不是全市场扫描，也不会发送真实订单。",
+        "模拟账户只记录模拟成交，不会发送真实订单。",
         (
             "模拟成交按最新参考价叠加 5bp 不利滑点和 5bp 成本估算记账；"
             "实际市场成交、税费与券商规则可能不同。"
@@ -251,9 +259,11 @@ async def _run_ai_simulation(app: FastAPI, request: AiSimulationRunRequest) -> A
     else:
         await research_agents.repository(app).ensure(portfolio.portfolio_id)
         generation, config = await research_agents.settings(app, portfolio.portfolio_id)
-        screen, _ = await today_candidates(
-            request.market, CandidateRanking.BALANCED_ENTRY, refresh=True, limit=10
+        screen, _ = await _screen_for_account(
+            app, portfolio, config, strategies, existing_symbols, len(positions),
+            refresh=request.trigger == "manual",
         )
+        notices.append(screen.coverage)
         rows = await _stock_pool(screen, portfolio, strategies, existing_symbols, config)
 
     researched = 0
@@ -670,6 +680,38 @@ class _EntryRow:
     blocked: str | None = None
 
 
+async def _screen_for_account(
+    app, portfolio, config, strategies, held, count, *, refresh=False,
+):
+    """Apply personal affordability only after the shared market ranking."""
+    screen, stamp = await today_candidates(
+        Market(portfolio.market), CandidateRanking.BALANCED_ENTRY, app=app,
+        config=config, excluded=held, refresh=refresh, limit=SHORTLIST_LIMIT,
+    )
+    budget = min(
+        portfolio.cash_balance / max(1, portfolio.max_positions - count),
+        portfolio.initial_capital * _max_position_percent(strategies) / 100,
+    )
+    affordable = []
+    for item in screen.candidates:
+        obs = item.observation
+        minimum = estimate_simulated_execution(
+            side="buy", reference_price=obs.last_price,
+            quantity=minimum_trade_unit(obs.instrument),
+        )
+        if minimum.cash_required <= budget:
+            affordable.append(item)
+    coverage = getattr(screen, "coverage", "")
+    if screen.candidates:
+        coverage += (
+            f" 超出单仓预算 {len(screen.candidates) - len(affordable)} 只，"
+            f"进入因子复排 {min(10, len(affordable))} 只。"
+        )
+    return CandidateScreen(
+        tuple(affordable[:10]), screen.universe_size, "选股范围 · " + coverage,
+    ), stamp
+
+
 async def _stock_pool(screen, portfolio, strategies, held, config, *, preview=False):
     """Prepare one bounded cross-section. Never call a model or write an order here."""
     from ai_trading_agent.interfaces.facade.news_research import skip_news_model
@@ -730,6 +772,7 @@ async def _stock_pool(screen, portfolio, strategies, held, config, *, preview=Fa
         audit = {
             **row.audit(rank),
             "sample_size": len(active),
+            "coverage": screen.coverage,
             "bars_through": cutoff.isoformat() if cutoff != date.min else None,
             "inputs": {k: str(v) for k, v in simulated.factor_values if k in row.percentiles},
         }
@@ -798,7 +841,7 @@ async def _assess_entry_rules(
     return simulated, decision
 
 
-async def best_entry_candidates(app: FastAPI, market: Market) -> dict[str, object]:
+async def best_entry_candidates(app: FastAPI, market: Market, *, refresh: bool = False) -> dict[str, object]:
     """Preview the account's entry gate without creating an account or trade."""
     if market is Market.FUND:
         raise ValueError("今日股票候选仅支持 A 股、港股与美股。")
@@ -821,13 +864,11 @@ async def best_entry_candidates(app: FastAPI, market: Market) -> dict[str, objec
     held = {item.instrument.symbol for item in positions}
     strategies = await _select_strategies(app, market, portfolio.strategy_ids)
     _ensure_requested_strategies(portfolio.strategy_ids, strategies)
-    screen, refreshed_at = await today_candidates(
-        market,
-        CandidateRanking.BALANCED_ENTRY,
-        limit=10,
-    )
     from ai_trading_agent.interfaces.facade.research_agents import settings
     config = (await settings(app, portfolio.portfolio_id))[1] if account_exists else AgentSettings()
+    screen, refreshed_at = await _screen_for_account(
+        app, portfolio, config, strategies, held, len(positions), refresh=refresh,
+    )
     rows = await _stock_pool(screen, portfolio, strategies, held, config, preview=True)
     semaphore = asyncio.Semaphore(2)
 
@@ -865,7 +906,7 @@ async def best_entry_candidates(app: FastAPI, market: Market) -> dict[str, objec
         "candidates": [item for item, _ in results if item is not None][:3],
         "excluded": [item for _, item in results if item is not None],
         "universe_size": screen.universe_size,
-        "coverage": "行情前十按可比因子复排，预览基础分门槛 65。仅预览，不调用买入研究模型。",
+        "coverage": screen.coverage + " 预览基础分门槛 65，不调用买入研究模型。",
         "account_basis": (
             "使用该市场模拟账户的现金、持仓上限、所选策略及个人纪律；各候选独立评估。"
             if account_exists
