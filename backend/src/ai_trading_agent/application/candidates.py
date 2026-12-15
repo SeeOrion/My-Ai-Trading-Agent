@@ -29,6 +29,7 @@ class RankMarketCandidates:
 class CandidateScreen:
     candidates: tuple[RankedCandidate, ...]
     universe_size: int
+    coverage: str = ""
 
 
 class RankMarketCandidatesHandler:
@@ -45,7 +46,7 @@ class RankMarketCandidatesHandler:
         observations = await self._provider.get_candidate_observations(query.market)
         if not observations:
             raise RuntimeError(f"{self._provider.name}: candidate universe is empty")
-        ranked = _rank(observations, query.ranking)
+        ranked = rank_observations(observations, query.ranking)
         return CandidateScreen(
             candidates=tuple(ranked[: query.limit]),
             universe_size=len(observations),
@@ -87,13 +88,13 @@ class QuoteUniverseCandidateProvider:
         if not self.quote_provider.supports(market):
             raise RuntimeError(f"{self.quote_provider.name} does not support {market.value}")
         quotes = await self.quote_provider.get_latest_quotes(research_universe(market))
-        return [_observation_from_quote(quote) for quote in quotes]
+        return [observation_from_quote(quote) for quote in quotes]
 
 
 def rank_quotes(quotes: list[Quote], ranking: CandidateRanking, limit: int = 10) -> CandidateScreen:
     """Rank an explicitly selected universe without substituting stock candidates."""
-    observations = [_observation_from_quote(quote) for quote in quotes]
-    return CandidateScreen(tuple(_rank(observations, ranking)[:limit]), len(observations))
+    observations = [observation_from_quote(quote) for quote in quotes]
+    return CandidateScreen(tuple(rank_observations(observations, ranking)[:limit]), len(observations))
 
 
 def research_universe(market: Market) -> tuple[Instrument, ...]:
@@ -103,7 +104,7 @@ def research_universe(market: Market) -> tuple[Instrument, ...]:
     return tuple(Instrument(symbol, market) for symbol in symbols)
 
 
-def _observation_from_quote(quote: Quote) -> CandidateObservation:
+def observation_from_quote(quote: Quote) -> CandidateObservation:
     previous_close = quote.previous_close
     change_percent = (
         None
@@ -125,7 +126,7 @@ def _observation_from_quote(quote: Quote) -> CandidateObservation:
     )
 
 
-def _rank(
+def rank_observations(
     observations: list[CandidateObservation], ranking: CandidateRanking
 ) -> list[RankedCandidate]:
     momentum = _percentile_scores(observations, lambda item: item.change_percent)
@@ -209,8 +210,7 @@ def _reasons(
     )
 
 
-# All candidate adapters share this bounded liquid-stock universe. It is not an
-# exchange-wide scan, so a provider outage never expands workload unexpectedly.
+# Frozen legacy benchmark for offline comparisons only. Live selection uses market snapshots.
 _RESEARCH_UNIVERSES: dict[Market, tuple[str, ...]] = {
     Market.A_SHARE: (
         "600519",

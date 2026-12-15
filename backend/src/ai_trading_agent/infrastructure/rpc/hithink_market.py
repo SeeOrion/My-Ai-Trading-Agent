@@ -12,6 +12,7 @@ from ai_trading_agent.infrastructure.rpc.hithink_client import (
     HithinkFinanceRestClient,
     HithinkFinanceServiceError,
     ResponseFetcher,
+    datetime_from_milliseconds,
     decimal_or_none,
     non_negative_decimal,
     response_items,
@@ -54,16 +55,48 @@ class HithinkFinanceMarketDataProvider:
         except HithinkFinanceServiceError as error:
             raise HithinkFinanceProviderError(str(error)) from error
         rows = {str(row.get("thscode")): row for row in response_items(data)}
-        return [_quote(item, rows.get(item.symbol)) for item in requested]
+        timestamp = datetime_from_milliseconds(data.get("timestamp"), "timestamp")
+        return [_quote(item, rows.get(item.symbol), timestamp) for item in requested]
+
+    async def candidate_quotes(self, instruments: list[Instrument]):
+        from dataclasses import replace
+
+        from ai_trading_agent.application.candidates import observation_from_quote
+
+        data = await self._client.get(
+            "/api/a-share/prices/snapshot",
+            {"thscodes": ",".join(item.symbol for item in instruments)},
+        )
+        timestamp = datetime_from_milliseconds(data.get("timestamp"), "timestamp")
+        if timestamp is None:
+            raise HithinkFinanceProviderError("missing upstream snapshot time")
+        requested = {item.symbol: item for item in instruments}
+        result = []
+        for row in response_items(data):
+            instrument = requested.get(str(row.get("thscode")))
+            if instrument is None:
+                continue
+            try:
+                quote = _quote(instrument, row, timestamp)
+                if quote.volume and quote.volume > 0:
+                    result.append(
+                        replace(
+                            observation_from_quote(quote),
+                            turnover=non_negative_decimal(row.get("turnover"), "turnover"),
+                        )
+                    )
+            except (ValueError, HithinkFinanceServiceError):
+                continue
+        return result
 
 
-def _quote(instrument: Instrument, row: object) -> Quote:
+def _quote(instrument: Instrument, row: object, timestamp: datetime | None = None) -> Quote:
     if not isinstance(row, dict):
         raise HithinkFinanceProviderError(f"snapshot response omitted: {instrument.symbol}")
     return Quote(
         instrument=instrument,
         last_price=non_negative_decimal(row.get("last_price"), "last_price"),
-        observed_at=datetime.now(UTC),
+        observed_at=timestamp or datetime.now(UTC),
         source="hithink_finance",
         open_price=decimal_or_none(row.get("open_price"), "open_price"),
         high_price=decimal_or_none(row.get("high_price"), "high_price"),

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Iterator
 from decimal import Decimal
 
+from ai_trading_agent.domain.aggregate.candidate import CandidateObservation
+from ai_trading_agent.domain.aggregate.market import Instrument
 from ai_trading_agent.domain.aggregate.market_scan import MarketScanBatch, MarketSnapshot
 from ai_trading_agent.domain.enums.market import Market
 from ai_trading_agent.infrastructure.config.providers import FutuSettings, MarketScanSettings
@@ -34,6 +37,44 @@ class FutuMarketScanner:
             )
         return await asyncio.to_thread(self._scan_market_sync, market)
 
+    async def candidate_quotes(self, instruments: list[Instrument]) -> list[CandidateObservation]:
+        return await asyncio.to_thread(self._quote_batch, instruments)
+
+    def _quote_batch(self, instruments: list[Instrument]) -> list[CandidateObservation]:
+        from futu import RET_OK, OpenQuoteContext
+
+        FutuMarketDataProvider(self._settings)._ensure_gateway_is_reachable()
+        codes = {
+            FutuSymbolMapper.to_provider_code(i): i.symbol
+            for i in instruments
+            if not i.symbol.endswith(".BJ")
+        }
+        if not codes:
+            return []
+        context = OpenQuoteContext(host=self._settings.host, port=self._settings.port)
+        try:
+            status, frame = context.get_market_snapshot(list(codes))
+            if status != RET_OK:
+                return []
+            rows = _snapshots_from_frame(frame, instruments[0].market, codes)
+            return [
+                CandidateObservation(
+                    s.instrument,
+                    s.name,
+                    s.last_price,
+                    s.change_percent,
+                    s.turnover,
+                    s.high_price,
+                    s.low_price,
+                    s.observed_at,
+                    s.source,
+                )
+                for s in rows
+                if s.volume and s.volume > 0
+            ]
+        finally:
+            context.close()
+
     def _scan_market_sync(self, market: Market) -> MarketScanBatch:
         try:
             from futu import RET_OK, OpenQuoteContext, SecurityType
@@ -60,7 +101,12 @@ class FutuMarketScanner:
                 for _, row in eligible_frame.iterrows()
             }
             snapshots: list[MarketSnapshot] = []
-            for codes in _chunks(provider_codes, self._scan_settings.futu_batch_size):
+            # Limit burst rate and do not recursively retry a market-wide permission failure.
+            for index, codes in enumerate(
+                _chunks(provider_codes, self._scan_settings.futu_batch_size)
+            ):
+                if index:
+                    time.sleep(0.6)
                 snapshots.extend(
                     _read_supported_snapshot_batch(context, codes, market, names, RET_OK)
                 )
@@ -96,17 +142,25 @@ def _read_supported_snapshot_batch(
     market: Market,
     names: dict[str, str],
     success_code: object,
+    depth: int = 0,
 ) -> list[MarketSnapshot]:
     """Split a rejected batch so one unsupported OTC/security cannot stop a scan."""
     snapshot_code, frame = context.get_market_snapshot(codes)
     if snapshot_code == success_code:
         return _snapshots_from_frame(frame, market, names)
-    if len(codes) == 1:
+    if not any(
+        key in str(frame).lower() for key in ("otc", "invalid code", "无效代码", "不支持的股票")
+    ):
+        raise FutuProviderError("snapshot batch rejected; check OpenD and market access")
+    if len(codes) == 1 or depth >= 4:
         return []
+    time.sleep(0.6)
     midpoint = len(codes) // 2
     return _read_supported_snapshot_batch(
-        context, codes[:midpoint], market, names, success_code
-    ) + _read_supported_snapshot_batch(context, codes[midpoint:], market, names, success_code)
+        context, codes[:midpoint], market, names, success_code, depth + 1
+    ) + _read_supported_snapshot_batch(
+        context, codes[midpoint:], market, names, success_code, depth + 1
+    )
 
 
 def _snapshots_from_frame(
@@ -115,6 +169,10 @@ def _snapshots_from_frame(
     snapshots: list[MarketSnapshot] = []
     for _, row in frame.iterrows():
         try:
+            if str(row.get("suspension")).lower() in {"true", "1"}:
+                continue
+            if str(row.get("equity_valid")).lower() in {"false", "0"}:
+                continue
             code = str(row["code"])
             instrument = FutuSymbolMapper.from_provider_code(code, market)
             last_price = _decimal(row["last_price"], "last_price")

@@ -64,6 +64,10 @@ class TencentQuoteMarketDataProvider:
         if not self.supports(market):
             raise TencentQuoteProviderError(f"unsupported market: {market.value}")
         instruments = list(research_universe(market))
+        return await self.candidate_quotes(instruments)
+
+    async def candidate_quotes(self, instruments: list[Instrument]) -> list[CandidateObservation]:
+        """Use exactly the requested dynamic symbols, never a substitute watchlist."""
         return await asyncio.to_thread(self._get_candidate_observations_sync, instruments)
 
     def _get_latest_quotes_sync(self, instruments: list[Instrument]) -> list[Quote]:
@@ -92,7 +96,9 @@ class TencentQuoteMarketDataProvider:
             if fields is None:
                 continue
             try:
-                quote = _to_quote(instrument, fields)
+                quote = _to_quote(instrument, fields, strict_time=True)
+                if not quote.volume or quote.volume <= 0:
+                    continue
                 observations.append(
                     CandidateObservation(
                         instrument=instrument,
@@ -145,11 +151,11 @@ def _to_provider_code(instrument: Instrument) -> str:
             number, exchange = instrument.symbol.rsplit(".", maxsplit=1)
         except ValueError as error:
             raise TencentQuoteProviderError(
-                "A-share symbols must use 6 digits followed by .SH or .SZ"
+                "A-share symbols must use 6 digits followed by .SH, .SZ or .BJ"
             ) from error
-        if not number.isdigit() or len(number) != 6 or exchange not in {"SH", "SZ"}:
+        if not number.isdigit() or len(number) != 6 or exchange not in {"SH", "SZ", "BJ"}:
             raise TencentQuoteProviderError(
-                "A-share symbols must use 6 digits followed by .SH or .SZ"
+                "A-share symbols must use 6 digits followed by .SH, .SZ or .BJ"
             )
         return f"{exchange.lower()}{number}"
     if instrument.market is Market.HONG_KONG:
@@ -176,11 +182,11 @@ def _parse_payload(payload: str) -> dict[str, list[str]]:
     return results
 
 
-def _to_quote(instrument: Instrument, fields: list[str]) -> Quote:
+def _to_quote(instrument: Instrument, fields: list[str], *, strict_time: bool = False) -> Quote:
     return Quote(
         instrument=instrument,
         last_price=_decimal(fields[3], "last price"),
-        observed_at=_observed_at(fields),
+        observed_at=_observed_at(fields, strict=strict_time),
         source="tencent_public",
         open_price=_optional_decimal(fields, 5, "open price"),
         high_price=_optional_decimal(fields, 33, "high price"),
@@ -190,7 +196,7 @@ def _to_quote(instrument: Instrument, fields: list[str]) -> Quote:
     )
 
 
-def _observed_at(fields: list[str]) -> datetime:
+def _observed_at(fields: list[str], *, strict: bool = False) -> datetime:
     if len(fields) > 30:
         for pattern in ("%Y%m%d%H%M%S", "%Y/%m/%d %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
             try:
@@ -199,6 +205,8 @@ def _observed_at(fields: list[str]) -> datetime:
                 ).astimezone(UTC)
             except ValueError:
                 continue
+    if strict:
+        raise TencentQuoteProviderError("missing exchange time")
     return datetime.now(UTC)
 
 
