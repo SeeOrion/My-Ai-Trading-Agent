@@ -2,7 +2,7 @@
 
 > 这是一份给下次接手项目的 AI/开发者的“工作地图”。开始任何改动前，先读本文件，再按需要阅读 [`README.md`](README.md) 与 [`docs/architecture.md`](docs/architecture.md)。
 >
-> 项目目标是**研究优先的个人投资跟踪与模拟交易工具**：围绕用户手动选择的股票、ETF 和场外基金做深度跟踪、解释和模拟，不是自动实盘下单系统，也不是默认扫描全市场的交易机器人。
+> 项目目标是**研究优先的个人投资跟踪与模拟交易工具**：围绕用户手动选择的股票、ETF 和场外基金做深度跟踪、解释和模拟，股票模拟账户另有动态全市场选股。所有成交只写模拟账本。
 
 ## 1. 30 秒了解项目
 
@@ -51,7 +51,7 @@
 
 最重要的业务原则：
 
-1. **先自选，后研究。** 默认定时任务只刷新用户的自选标的，不启动全市场扫描。
+1. **范围隔离。** 自选研究只刷新自选，ETF 模拟仅从自选 ETF 中筛选。股票模拟按账户配置范围，默认使用动态全市场。
 2. **数据源可降级、每份数据可追溯。** 返回值应保留 `source` 与时间；日终数据不能被标成实时数据。
 3. **个人纪律是可选硬约束。** 未配置适用纪律时，AI 模拟交易按策略、因子与风险预算判断；配置并启用后，必须满足纪律买入条件才允许模拟建仓。
 4. **缺失因子不是不利因子。** 数据缺口只提示；已观测因子风险占优、风险预算、仓位上限或纪律不满足才会阻止 AI 模拟建仓。
@@ -181,7 +181,7 @@ infrastructure (DB / external API / configuration adapters)
 | `factors.py` | 因子注册表查询用例 |
 | `portfolio.py` / `watchlist_analysis.py` | 自选、手动模拟持仓与分析快照的用例 |
 | `strategies.py` / `disciplines.py` | 版本化策略与个人纪律的保存/查询用例 |
-| `market_scans.py` / `candidates.py` | 有界研究样本、扫描记录与 7 天清理 |
+| `market_scans.py` / `candidates.py` | 候选排序、扫描记录与 7 天清理 |
 
 `application` 可以依赖 `domain`，并只通过 `ports` 表达对数据库或供应商的需要；它不能反向 import 具体 `infrastructure/rpc` 实现。
 
@@ -277,17 +277,14 @@ Tushare 日线（明确标记为日终/非实时）
 
 实现位置：`interfaces/facade/research_workspace.py` + `application/a_share_quote_failover.py`。
 
-### 候选股样本池降级链路
+### 选股范围和动态股票池
 
-```text
-A 股：腾讯公开行情（有界重试） → Hithink Finance → Futu OpenD
-港/美股：腾讯公开行情（有界重试） → Futu OpenD
-```
+- 在 `interfaces/facade/stock_universe.py` 绑定账户范围、交易日历、全市场扫描与盘中批量报价。A 股用 Tushare 上市名单和最近一次已收盘的日线，估值可缺。盘中依次尝试腾讯、同花顺、Futu。港美股用 Futu 股票名单和快照，受 OpenD 权限限制。
+- `domain/service/market_universe.py` 负责去重、数据日期、风险名称、成交额和分位打分。`application/dynamic_selection.py` 管理快照复用、分批报价、并发和覆盖率。运行时通过 `today_candidates(app=...)` 进入，禁止因获取失败改用固定样本。
+- `interfaces/model/agent.py` 中的 `stock_scope` 可选 `market/watchlist/custom`。指定代码在 `stock_symbols`。配置保存在已有的 `agent_accounts.settings` 中。股票账户之间不共享决策。前端入口为 `AgentSettingsPanel.tsx`。
+- `interfaces/facade/ai_simulation.py::_screen_for_account` 按账户剔除已持有和刚卖出的股票，再筛掉超预算候选。运行记录和研究审计中保留覆盖说明。交易时段内每 10 分钟复核，详见[动态选股](docs/stock-selection.md)。
+- 同花顺的日线、净值和披露日期按北京时间取日历日。行情时间戳仍为精确的 UTC 时刻。日线、估值和年报并发采集，年报使用两次请求的超时预算，缺失项单独标注。
 
-这条链路只用于 `GET /api/v1/market/candidates` 的预设高流动性研究样本，不是全市场扫描。
-样本统一定义在 `application/candidates.py`，腾讯、同花顺和 Futu 不得各自复制一份。当前默认重试
-为 3 次，可通过 `TENCENT_QUOTE_MAX_ATTEMPTS` 和 `TENCENT_QUOTE_RETRY_BASE_DELAY_SECONDS` 调整；结果的
-`source` 必须是实际成功供应商。编排入口在 `interfaces/facade/research_workspace.py::_candidate_provider()`。
 
 ### 基金/ETF 代码与数据语义（高频踩坑）
 
@@ -320,7 +317,7 @@ A 股：腾讯公开行情（有界重试） → Hithink Finance → Futu OpenD
 总览组件 `frontend/src/BestEntryPanel.tsx` 调用只读 `GET /api/v1/market/best-entries?market=a_share`。
 接口位于 `interfaces/facade/ai_simulation.py::best_entry_candidates`，与模拟买入共用 `_stock_pool` 和 `_assess_entry_rules`。
 [股票复排与历史对照](docs/stock-selection.md) 的核心为 `domain/service/stock_selection.py`，分位数与秩相关共用 `domain/ability/factors.py`。离线复算入口为 `backend/scripts/compare_stock_selection.py`，编排位于 `application/selection_replay.py`。
-先从有界研究样本排名取前十，再按账户/所选策略/个人纪律/因子/有效行情检查，最多返回三只；不保证凑满。
+先从动态股票池按行情和预算筛至最多十只，再按账户/所选策略/个人纪律/因子/有效行情检查，最多返回三只；不保证凑满。
 同市场恰有一个股票账户时使用其现金、槽位、策略和复排参数。其余情况使用内存中的 10 万本金预览，不写账户或订单。
 页面可切换三个股票市场，展示报价时间、数据来源、缺失因子数与未入选原因；候选不是全市场最优保证。
 
@@ -361,9 +358,9 @@ A 股：腾讯公开行情（有界重试） → Hithink Finance → Futu OpenD
 
 ### AI 模拟交易的硬规则
 
-- 只在预设的高流动性**研究样本**中选择，非全市场，也从不下真实订单。
+- 股票按本账户选股范围筛选。数据源失败时暂停新增，不回退到旧固定名单。
 - 支持多选启用策略；仅参考所有选中策略的因子，仓位上限取最严格值。
-- 建仓评分阈值为 65；若存在已观测因子，至少需 2 项支持，且支持项必须多于逆风项。缺失因子只在决策报告和通知中提示，不能单独否决。
+- 总览预览门槛为 65，模拟交易使用账户综合门槛，默认 70。无最低支持项数，存在逆风时要求支持数更高。缺失和中性因子不构成否决。
 - 仓位先受剩余槽位和所选策略最严格单标的上限约束，再按评分及因子证据强度缩放；不会因为刚好达标就满仓。
 - 模拟买卖使用统一成交估算：参考价加/减 5bp 不利滑点，并计入 5bp 成本估算；这不是券商成交、真实税费或投资建议。
 - 已启用个人纪律的止盈/清仓条件优先于新的选股；取得可验证行情后才会全量平掉相应模拟仓位。加仓条件当前只生成复核提示，避免每十分钟重复加仓，直到引入版本化加仓计划。
@@ -394,7 +391,7 @@ A 股：腾讯公开行情（有界重试） → Hithink Finance → Futu OpenD
 | --- | --- | --- | --- |
 | 自选分析刷新 | 每 3600 秒 | `WATCHLIST_RESEARCH_INTERVAL_SECONDS`、`WATCHLIST_ANALYSIS_SCHEDULER_ENABLED` | 顺序刷新最多 30 个自选；摘要仅在关键语义变化时重新生成，尾盘自动刷新同样复用 |
 | AI 模拟交易 | 每 600 秒；仅各交易所实际交易日与常规开市时段 | `AI_SIMULATION_*` | 使用 XSHG/XHKG/XNYS 独立日历，跳过节假日和午休；任务每轮重新对齐到 00/10/20/… 分钟，并保存结果/失败记录 |
-| 全市场扫描 | 默认关闭 | `MARKET_SCAN_*` | 仅手动或显式开启；批次上限 400 |
+| 动态股票池预热 | 跟随模拟调度 | `AI_SIMULATION_SCHEDULER_ENABLED` | 只预热活跃股票账户涉及的市场，缺失时也可按需获取。Futu 批次上限 400 |
 | 扫描快照清理 | 与扫描流程关联 | 代码中的保留策略 | `market_snapshots` 只保留 7 天 |
 
 摘要优化（2026-10-29）：`domain/service/summary_reuse.py` 定义语义触发规则；

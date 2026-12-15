@@ -19,6 +19,7 @@
 | 配置 | 默认值 | 含义 |
 | --- | --- | --- |
 | position_enabled | false | 可选持仓检验 |
+| stock_scope / stock_symbols | market / [] | 股票账户默认动态全市场，支持 watchlist 自选和 custom 指定代码 |
 | stock_factor_weight | 0.10 | [股票复排](stock-selection.md)的因子组权重上限 |
 | small_cap_penalty | 0 | 样本内低市值最多扣分 |
 | stock_research_limit | 3 | 每轮最多进入买入研究的股票数 |

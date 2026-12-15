@@ -101,9 +101,7 @@ Hithink Finance 的前复权日线和最新已披露财务指标；Tushare 保�
 用户级私密凭据获取，绝不从项目 `.env`、前端或 Git 获取。Tushare 日线结果会明确标记来源 `tushare`，不能当作盘中实时行情。
 冷却期结束后自动再次探测 Futu；两个时长仍可通过 `.env` 的非敏感变量调整。
 
-今日候选股是另一条有界研究链路，不与单标的行情降级策略混用：腾讯先在同一请求内对短时 DNS/连接故障做有上限的
-指数退避重试；仍失败时，A 股按 Hithink Finance、Futu 降级，港股和美股按 Futu 降级。所有候选适配器共用
-`application/candidates.py` 中的预设高流动性样本，不会在故障时意外扩展为全市场扫描。
+总览、定时和手动模拟买入共用[动态选股流程](stock-selection.md)。`interfaces/facade/stock_universe.py` 绑定扫描、报价和范围。`application/dynamic_selection.py` 复用数据库快照和同一轮报价。`domain/service/market_universe.py` 负责过滤并排序。账户预算、策略和纪律在共享数据之外独立校验。A 股名单和日线使用 Tushare，盘中报价按腾讯、同花顺、Futu 顺序尝试。港美股由 Futu 提供。覆盖不足时暂停新买入，保留原持仓保护。
 
 ## 安全边界
 
