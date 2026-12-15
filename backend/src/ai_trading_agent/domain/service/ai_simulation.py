@@ -94,8 +94,8 @@ def choose_simulated_entry(
 ) -> AiSimulationAllocation | None:
     """Apply a conservative trend/quality/risk-budget policy without execution.
 
-    A buy requires a strong ranked candidate plus more supportive than adverse
-    observed factors.  Cash is split across remaining slots and capped by the
+    Missing or neutral factors cannot veto an entry. Observed headwinds must
+    be outweighed. Cash is split across remaining slots and capped by the
     active strategy's position limit.  It is deliberately deterministic and
     auditable instead of presenting a black-box recommendation as a trade.
     """
@@ -131,19 +131,17 @@ def evaluate_simulated_entry(
         blockers.append(f"持仓数已达到上限 {max_positions}，为保持分散化不再建仓。")
     if candidate.last_price <= 0:
         blockers.append("最新行情价格无效，无法计算模拟买入数量。")
-    observed_factor_count = len(candidate.available_factor_ids)
     if candidate.score < minimum_score:
         blockers.append(f"候选评分 {candidate.score}/100，低于建仓阈值 {minimum_score}。")
-    if observed_factor_count > 0 and candidate.supportive_factor_count < 2:
-        blockers.append(
-            f"支持因子仅 {candidate.supportive_factor_count} 项，未达到至少 2 项的证据要求。"
-        )
+    # Only directional evidence can veto an entry. Missing and neutral
+    # observations are not negative votes, and there is no minimum vote count.
     if (
-        observed_factor_count > 0
+        candidate.available_factor_ids
+        and candidate.adverse_factor_count > 0
         and candidate.adverse_factor_count >= candidate.supportive_factor_count
     ):
         blockers.append(
-            "已计算因子的风险方向不占优，不创建模拟仓位："
+            "存在逆风因子且支持项未超过逆风项，暂缓建仓。"
             f"支持 {candidate.supportive_factor_count} 项，"
             f"逆风 {candidate.adverse_factor_count} 项。"
         )
@@ -178,7 +176,7 @@ def evaluate_simulated_entry(
             (
                 "风险预算不足以覆盖最小交易单位："
                 f"当前价格 {candidate.last_price}，最小单位 {lot_size}，"
-                f"本次可分配预算 {amount_cap:.2f}。",
+                f"单仓上限 {amount_cap:.2f}，按评分和已观测因子分配后预算 {target_budget:.2f}。",
             ),
         )
     amount = quantity * candidate.last_price

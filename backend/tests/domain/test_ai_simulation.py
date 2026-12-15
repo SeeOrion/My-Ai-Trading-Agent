@@ -1,3 +1,4 @@
+from dataclasses import replace
 from decimal import Decimal
 from uuid import uuid4
 
@@ -92,7 +93,29 @@ def test_ai_simulation_does_not_treat_missing_factors_as_adverse_evidence() -> N
 
     assert decision.allocation is None
     assert any("达到上限" in item for item in decision.blockers)
-    assert not any("风险方向不占优" in item for item in decision.blockers)
+    assert not any("存在逆风因子" in item for item in decision.blockers)
+
+
+def test_entry_does_not_require_two_supportive_factors() -> None:
+    for support, adverse, allowed in [(1, 0, True), (0, 0, True), (1, 1, False), (0, 1, False)]:
+        candidate = replace(
+            _candidate(score="85.86", supportive=support, adverse=adverse),
+            symbol="002475.SZ",
+            display_name="立讯精密",
+            available_factor_ids=("earnings_yield", "book_to_price"),
+            unavailable_factor_ids=("momentum_20d", "return_on_equity"),
+        )
+        decision = evaluate_simulated_entry(
+            candidate,
+            available_cash=Decimal("100000"),
+            initial_capital=Decimal("100000"),
+            open_position_count=0,
+            max_positions=3,
+            max_position_percent=Decimal("25"),
+            lot_size=Decimal("100"),
+        )
+        assert (decision.allocation is not None) == allowed
+        assert bool(decision.blockers) != allowed
 
 
 def test_ai_simulation_allows_limited_adverse_evidence_when_support_is_stronger() -> None:
@@ -121,7 +144,7 @@ def test_ai_simulation_rejects_risk_dominant_factor_evidence() -> None:
     )
 
     assert decision.allocation is None
-    assert any("风险方向不占优" in item for item in decision.blockers)
+    assert any("存在逆风因子" in item for item in decision.blockers)
 
 
 def test_reconfigure_simulation_portfolio_preserves_positions_and_applies_capital_delta() -> None:
