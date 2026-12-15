@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
-from zoneinfo import ZoneInfo
 
 from ai_trading_agent.domain.aggregate.market import Instrument
 from ai_trading_agent.domain.aggregate.market_scan import MarketScanBatch, MarketSnapshot
 from ai_trading_agent.domain.enums.market import Market
 from ai_trading_agent.infrastructure.config.providers import TushareSettings
+from ai_trading_agent.infrastructure.market_data.exchange_calendar import ExchangeTradingCalendar
 from ai_trading_agent.infrastructure.rpc.tushare_market import TushareProviderError, _market_close
 
 
@@ -19,11 +19,8 @@ class TushareMarketScanner:
 
     name = "tushare_daily_basic"
 
-    def __init__(self, settings: TushareSettings, *, lookback_days: int = 10) -> None:
-        if lookback_days < 1:
-            raise ValueError("lookback_days must be positive")
+    def __init__(self, settings: TushareSettings) -> None:
         self._settings = settings
-        self._lookback_days = lookback_days
 
     async def scan_market(self, market: Market) -> MarketScanBatch:
         if market is not Market.A_SHARE:
@@ -35,35 +32,38 @@ class TushareMarketScanner:
             import tushare as ts
         except ImportError as error:  # pragma: no cover - deployment guard
             raise TushareProviderError("Tushare SDK is not installed") from error
-        client = ts.pro_api(self._settings.token)
+        client = ts.pro_api(self._settings.token, timeout=10)
         try:
-            basics = client.stock_basic(
+            basics = _pages(
+                client.stock_basic,
                 exchange="",
                 list_status="L",
                 fields="ts_code,name",
             )
         except Exception as error:
-            raise TushareProviderError(f"stock universe query failed: {error}") from error
-        if basics is None or basics.empty:
+            raise TushareProviderError("stock universe query failed") from error
+        if not basics:
             raise TushareProviderError("no listed A-share securities returned")
         daily, valuations, trade_date = self._latest_completed_day(client)
-        names = {str(row["ts_code"]): str(row["name"]) for _, row in basics.iterrows()}
+        names = {str(row["ts_code"]): str(row["name"]) for row in basics}
         valuation_rows = {
-            str(row["ts_code"]): row for _, row in valuations.iterrows()
+            str(row["ts_code"]): row for row in valuations if str(row["trade_date"]) == trade_date
         }
         snapshots: list[MarketSnapshot] = []
-        for _, row in daily.iterrows():
+        for row in daily:
             try:
                 code = str(row["ts_code"])
+                if code not in names or str(row["trade_date"]) != trade_date:
+                    continue
                 last_price = _decimal(row["close"], "close")
                 previous_close = _decimal(row["pre_close"], "pre_close")
                 valuation = valuation_rows.get(code)
                 snapshots.append(
                     MarketSnapshot(
                         instrument=Instrument(code, Market.A_SHARE),
-                        name=names.get(code, code),
+                        name=names[code],
                         observed_at=_market_close(trade_date),
-                        source=self.name,
+                        source=self.name if valuation is not None else "tushare_daily",
                         last_price=last_price,
                         previous_close=previous_close,
                         open_price=_decimal(row["open"], "open"),
@@ -84,35 +84,57 @@ class TushareMarketScanner:
                 continue
         return MarketScanBatch(
             market=Market.A_SHARE,
-            source=self.name,
-            universe_size=len(basics),
+            source=self.name if valuations else "tushare_daily",
+            universe_size=len(names),
             snapshots=tuple(snapshots),
         )
 
-    def _latest_completed_day(self, client: object):  # type: ignore[no-untyped-def]
-        today = datetime.now(UTC).astimezone(ZoneInfo("Asia/Shanghai")).date()
-        for offset in range(self._lookback_days):
-            trade_date = (today - timedelta(days=offset)).strftime("%Y%m%d")
-            try:
-                daily = client.daily(
-                    trade_date=trade_date,
-                    fields="ts_code,trade_date,open,high,low,close,pre_close,pct_chg,vol,amount",
-                )
-            except Exception as error:
-                raise TushareProviderError(f"daily query failed: {error}") from error
-            if daily is None or daily.empty:
-                continue
-            try:
-                valuations = client.daily_basic(
-                    trade_date=trade_date,
-                    fields="ts_code,trade_date,pe,pb",
-                )
-            except Exception as error:
-                raise TushareProviderError(f"daily_basic query failed: {error}") from error
-            if valuations is None:
-                raise TushareProviderError("daily_basic returned no data")
-            return daily, valuations, trade_date
-        raise TushareProviderError("no recent completed A-share trading day found")
+    @staticmethod
+    def _latest_completed_day(client):
+        # Waiting for today's close must not append another copy of yesterday's
+        # entire market on every retry. Holidays use the exchange calendar.
+        session = ExchangeTradingCalendar().latest_completed_session(
+            Market.A_SHARE, datetime.now(UTC)
+        )
+        trade_date = session.strftime("%Y%m%d")
+        daily = _pages(
+            client.daily,
+            trade_date=trade_date,
+            fields="ts_code,trade_date,open,high,low,close,pre_close,pct_chg,vol,amount",
+        )
+        if not daily:
+            raise TushareProviderError("latest completed session not published")
+        try:
+            valuations = _pages(
+                client.daily_basic,
+                trade_date=trade_date,
+                fields="ts_code,trade_date,pe,pb",
+            )
+        except Exception:
+            # Valuation permission must not make the price universe disappear.
+            valuations = []
+        return daily, valuations, trade_date
+
+
+def _pages(fetch, **query) -> list[dict]:
+    """Do not silently truncate a growing exchange universe at the API row limit."""
+    rows = {}
+    offset = 0
+    for _ in range(12):
+        frame = fetch(**query, limit=4000, offset=offset)
+        if frame is None or frame.empty:
+            break
+        page = frame.to_dict(orient="records")
+        before = len(rows)
+        rows.update((str(row["ts_code"]), row) for row in page)
+        if len(rows) == before:
+            raise TushareProviderError("pagination did not advance")
+        offset += len(page)
+        if len(page) < 4000:
+            break
+    else:
+        raise TushareProviderError("stock universe exceeded pagination budget")
+    return list(rows.values())
 
 
 def _decimal(value: object, field: str) -> Decimal:

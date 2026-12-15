@@ -72,7 +72,8 @@ async def test_market_scan_persists_failed_run_without_snapshots() -> None:
     run = await RunMarketScanHandler(ScanProvider(fails=True), repository).handle(Market.A_SHARE)
 
     assert run.status == "failed"
-    assert "upstream unavailable" in (run.error_message or "")
+    assert "upstream unavailable" not in (run.error_message or "")
+    assert "fake_scan" in run.error_message and "RuntimeError" in run.error_message
     assert repository.saved[0][1] is None
 
 

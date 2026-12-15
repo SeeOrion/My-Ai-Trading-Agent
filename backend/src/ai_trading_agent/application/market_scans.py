@@ -10,6 +10,7 @@ from ai_trading_agent.domain.aggregate.market_scan import (
     MarketDataRetentionResult,
     MarketScanBatch,
     MarketScanRun,
+    MarketSnapshot,
 )
 from ai_trading_agent.domain.enums.market import Market
 
@@ -28,6 +29,10 @@ class MarketScanRepository(Protocol):
     async def latest(self, market: Market) -> MarketScanRun | None:
         """Return the most recently started run for a market."""
 
+    async def latest_completed(self, market: Market, since: datetime) -> MarketScanRun | None: ...
+
+    async def snapshots(self, run: MarketScanRun) -> tuple[MarketSnapshot, ...]: ...
+
     async def purge_expired(self, cutoff: datetime) -> MarketDataRetentionResult:
         """Delete market snapshots and run records older than the cutoff."""
 
@@ -41,6 +46,8 @@ class RunMarketScanHandler:
         started_at = datetime.now(UTC)
         try:
             batch = await self._provider.scan_market(market)
+            if not batch.snapshots or batch.market != market:
+                raise ValueError("empty or mismatched snapshot set")
         except Exception as error:
             failed = MarketScanRun(
                 run_id=uuid4(),
@@ -51,7 +58,10 @@ class RunMarketScanHandler:
                 completed_at=datetime.now(UTC),
                 universe_size=0,
                 snapshot_count=0,
-                error_message=str(error),
+                error_message=(
+                    f"{self._provider.name} 全市场扫描失败（{type(error).__name__}），"
+                    "请检查行情服务或权限。"
+                ),
             )
             return await self._repository.save(failed)
         completed = MarketScanRun(
