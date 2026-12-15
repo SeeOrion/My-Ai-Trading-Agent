@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
 
@@ -410,11 +411,32 @@ async def research(query: ResearchRequest) -> ResearchResponse:
     )
 
 
+# Only the public, disclosed annual report is shared. No account state, model
+# output or rule decisions are cached across accounts.
+_selection_financials: dict[Instrument, tuple[date, FinancialSnapshot]] = {}
+
+
+async def _disclosed_snapshot(instrument: Instrument, cutoff: date) -> FinancialSnapshot | None:
+    cached = _selection_financials.get(instrument)
+    if cached is not None and cached[0] == cutoff:
+        return cached[1]
+    provider = HithinkAshareResearchProvider(HithinkFinanceSettings.from_environment())
+    snapshot = await asyncio.wait_for(provider.get_financial_snapshot(instrument), timeout=6)
+    if snapshot.instrument != instrument or snapshot.announced_on > cutoff:
+        return None
+    if len(_selection_financials) >= 64:
+        _selection_financials.clear()
+    _selection_financials[instrument] = (cutoff, snapshot)
+    return snapshot
+
+
 async def builtin_factor_analysis(
     instrument: Instrument,
     *,
     financial_snapshot: FinancialSnapshot | None,
     news_sentiment: dict[str, object] | None,
+    bars_through: date | None = None,
+    include_quality: bool = False,
 ) -> dict[str, object]:
     """Collect bounded inputs and return the ten-factor analysis without hiding gaps."""
     bars = ()
@@ -435,7 +457,15 @@ async def builtin_factor_analysis(
         if provider is None:
             notices.append("场外基金暂无真实 OHLCV，价格类因子不可用。")
         else:
-            bars = await provider.get_daily_bars(instrument, limit=90)
+            fetched = await provider.get_daily_bars(instrument, limit=90)
+            if bars_through is not None:
+                fetched = tuple(b for b in fetched if b.session_date <= bars_through)
+                dates = {b.session_date for b in fetched}
+                if (len(dates) != len(fetched) or bars_through not in dates
+                        or any(b.instrument != instrument or b.close_price <= 0 for b in fetched)):
+                    notices.append("日线有误或未更新至最近收盘，价格因子暂缺。")
+                    fetched = ()
+            bars = fetched
             technical_source = provider.name
     except Exception as error:
         notices.append(f"日线因子输入暂不可用：{error}")
@@ -452,6 +482,14 @@ async def builtin_factor_analysis(
             valuation_source = valuation.source
         except Exception as error:
             notices.append(f"估值因子输入暂不可用：{error}")
+
+    if (include_quality and bars_through and bars_through != date.min
+            and financial_snapshot is None and instrument.market is Market.A_SHARE
+            and instrument.instrument_type is InstrumentType.EQUITY):
+        try:
+            financial_snapshot = await _disclosed_snapshot(instrument, bars_through)
+        except Exception:
+            notices.append("未取得已披露年报，净资产收益率记为缺失。")
 
     sentiment_score = None
     sentiment_source = None

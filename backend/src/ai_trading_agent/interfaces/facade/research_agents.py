@@ -14,7 +14,6 @@ from ai_trading_agent.application.research_agent import (
 )
 from ai_trading_agent.domain.service.agent_evidence import validate_agent_report
 from ai_trading_agent.domain.service.agent_review import (
-    ResearchPolicy,
     review_entry,
     position_advice_eligible,
 )
@@ -218,7 +217,9 @@ async def run_research(app, account, instrument, strategies, *, kind, position=N
     return audit_id, payload, config
 
 
-async def buy_review(app, candidate, portfolio, strategies, count, simulated, old_decision):
+async def buy_review(
+    app, candidate, portfolio, strategies, count, simulated, old_decision, *, expected_generation=None,
+):
     from ai_trading_agent.interfaces.facade.ai_simulation import (
         _discipline_entry_blockers,
         _max_position_percent,
@@ -234,14 +235,10 @@ async def buy_review(app, candidate, portfolio, strategies, count, simulated, ol
         app, portfolio, candidate.observation.instrument, strategies, kind="buy"
     )
     report = payload.get("report") or {}
-    policy = ResearchPolicy(
-        config.workflow_weight,
-        config.research_weight,
-        config.entry_threshold,
-        config.validity_seconds,
-        config.max_price_move,
-    )
+    policy = config.policy()
     blockers = list(old_decision.blockers)
+    if expected_generation is not None and payload["generation"] != expected_generation:
+        blockers.append("选股配置已变更，旧排序不可用于模拟买入")
     if report.get("recommendation") != "buy":
         blockers.append("研究 Agent 未建议买入")
     blockers.extend(
@@ -317,6 +314,7 @@ async def buy_review(app, candidate, portfolio, strategies, count, simulated, ol
             "action": "approved" if decision.allocation else "skip",
             "blockers": list(decision.blockers),
             "workflow_score": str(candidate.score),
+            "selection": simulated.selection,
             "research_score": report.get("score"),
             "combined_score": str(score) if score is not None else None,
             "quote": {
@@ -379,13 +377,7 @@ async def review_positions(app, trading_repo, portfolio, positions, strategies):
         else:
             try:
                 quote = await latest_quote(position.instrument)
-                policy = ResearchPolicy(
-                    config.workflow_weight,
-                    config.research_weight,
-                    config.entry_threshold,
-                    config.validity_seconds,
-                    config.max_price_move,
-                )
+                policy = config.policy()
                 outcome["blockers"].extend(
                     policy.quote_blockers(
                         reference=quote.last_price,
@@ -551,13 +543,7 @@ async def execute_buy(app, candidate, portfolio, strategies, simulated):
             blockers.append("账户状态或策略纪律已变化")
         if any(p.instrument == candidate.observation.instrument for p in positions):
             blockers.append("已有相同标的仓位")
-        policy = ResearchPolicy(
-            config.workflow_weight,
-            config.research_weight,
-            config.entry_threshold,
-            config.validity_seconds,
-            config.max_price_move,
-        )
+        policy = config.policy()
         blockers.extend(
             policy.quote_blockers(
                 reference=candidate.observation.last_price,

@@ -21,6 +21,8 @@ class AiSimulationCandidate:
     available_factor_ids: tuple[str, ...]
     unavailable_factor_ids: tuple[str, ...]
     rationale: tuple[str, ...]
+    factor_values: tuple[tuple[str, Decimal], ...] = ()
+    selection: dict[str, object] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,7 +189,7 @@ def evaluate_simulated_entry(
             amount=amount,
             allocation_percent=amount / initial_capital * Decimal("100"),
             rationale=(
-                f"候选综合评分 {candidate.score}/100，达到均衡模拟建仓阈值 65。",
+                f"候选综合评分 {candidate.score}/100，达到模拟建仓阈值 {minimum_score}。",
                 (
                     f"已观测因子中支持 {candidate.supportive_factor_count} 项、"
                     f"逆风 {candidate.adverse_factor_count} 项。"
