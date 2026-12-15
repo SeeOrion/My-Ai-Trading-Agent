@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 
 from ai_trading_agent.application.ports import MarketCandidateProvider, MarketDataProvider
+from ai_trading_agent.domain.ability.factors import percentile_scores
 from ai_trading_agent.domain.aggregate.candidate import CandidateObservation, RankedCandidate
 from ai_trading_agent.domain.aggregate.market import Instrument, Quote
 from ai_trading_agent.domain.enums.candidates import CandidateRanking
@@ -159,8 +160,12 @@ def _rank(
         )
     return sorted(
         results,
-        key=lambda item: (item.score, item.observation.change_percent or Decimal("-999")),
-        reverse=True,
+        key=lambda item: (
+            -item.score,
+            item.observation.change_percent is None,
+            -(item.observation.change_percent or Decimal(0)),
+            item.observation.instrument.symbol,
+        ),
     )
 
 
@@ -169,18 +174,11 @@ def _percentile_scores(
     value_of: Callable[[CandidateObservation], Decimal | None],
 ) -> dict[int, Decimal]:
     values = [value_of(item) for item in observations]
-    present = sorted(value for value in values if value is not None)
-    if not present:
-        return {id(item): Decimal("50") for item in observations}
-    result: dict[int, Decimal] = {}
-    denominator = max(len(present) - 1, 1)
-    for item, value in zip(observations, values, strict=True):
-        if value is None:
-            result[id(item)] = Decimal("50")
-            continue
-        position = sum(candidate <= value for candidate in present) - 1
-        result[id(item)] = (Decimal(position) * Decimal("100")) / Decimal(denominator)
-    return result
+    scores = percentile_scores([value for value in values if value is not None])
+    return {
+        id(item): scores[value] if value is not None else Decimal("50")
+        for item, value in zip(observations, values, strict=True)
+    }
 
 
 def _entry_balance_score(item: CandidateObservation) -> Decimal:

@@ -100,6 +100,7 @@ class TencentQuoteMarketDataProvider:
                         last_price=quote.last_price,
                         change_percent=_optional_signed_decimal(fields, 32, "change percent"),
                         turnover=_optional_decimal(fields, 37, "turnover"),
+                        total_market_cap=_market_cap(fields),
                         high_price=quote.high_price,
                         low_price=quote.low_price,
                         observed_at=quote.observed_at,
@@ -199,6 +200,18 @@ def _observed_at(fields: list[str]) -> datetime:
             except ValueError:
                 continue
     return datetime.now(UTC)
+
+
+def _market_cap(fields: list[str]) -> Decimal | None:
+    """Optional Tencent field 45 in 100 million local currency units."""
+    try:
+        total = _optional_decimal(fields, 45, "total market cap")
+        circulating = _optional_decimal(fields, 44, "float market cap")
+    except TencentQuoteProviderError:
+        return None
+    if not total or (circulating and circulating > total):
+        return None
+    return total * Decimal("100000000")
 
 
 def _optional_decimal(fields: list[str], index: int, label: str) -> Decimal | None:

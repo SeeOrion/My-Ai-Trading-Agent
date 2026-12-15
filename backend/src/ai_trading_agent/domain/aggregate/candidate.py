@@ -22,6 +22,8 @@ class CandidateObservation:
     low_price: Decimal | None
     observed_at: datetime
     source: str
+    # Comparable only within one market, currency and feed. Never infer from volume.
+    total_market_cap: Decimal | None = None
 
     def __post_init__(self) -> None:
         if not self.name.strip():

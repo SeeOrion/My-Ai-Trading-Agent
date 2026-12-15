@@ -136,6 +136,16 @@ def _spearman(left: list[Decimal], right: list[Decimal]) -> Decimal:
     return Decimal("0") if denominator == 0 else numerator / denominator
 
 
+def percentile_scores(values: list[Decimal]) -> dict[Decimal, Decimal]:
+    """Midranks on 0..100. A singleton or a constant sample is neutral."""
+    if len(values) < 2:
+        return dict.fromkeys(values, Decimal("50"))
+    return {
+        value: (rank - 1) * 100 / (len(values) - 1)
+        for value, rank in zip(values, _average_ranks(values), strict=True)
+    }
+
+
 def _average_ranks(values: list[Decimal]) -> list[Decimal]:
     ordered = sorted(enumerate(values), key=lambda item: item[1])
     ranks = [Decimal("0")] * len(values)
