@@ -1,11 +1,14 @@
 export type Market = "a_share" | "hong_kong" | "united_states" | "fund";
 export interface AgentSettings {
+  stock_scope: "market" | "watchlist" | "custom";
+  stock_symbols: string[];
   stock_factor_weight: string; small_cap_penalty: string; stock_research_limit: number;
   position_enabled: boolean; workflow_weight: string; research_weight: string;
   entry_threshold: string; holding_days: number; validity_seconds: number; max_price_move: string;
   rounds: number; tokens: number; timeout_seconds: number; repeated_queries: number;
 }
 export interface StockSelectionAudit {
+  coverage?: string;
   initial_rank: number;
   rank: number;
   sample_size: number;
@@ -275,7 +278,7 @@ export interface BestEntries {
   candidates: Array<{ symbol: string; name: string | null; price: string; score: string; observed_at: string; source: string; reasons: string[]; missing_factors: string[]; supportive: number; adverse: number; }>;
   excluded: Array<{ symbol: string; reasons: string[]; }>;
 }
-export const fetchBestEntries = (market: Market, signal?: AbortSignal) => request<BestEntries>(`/api/v1/market/best-entries?market=${market}`, { signal });
+export const fetchBestEntries = (market: Market, signal?: AbortSignal, refresh = false) => request<BestEntries>(`/api/v1/market/best-entries?market=${market}&refresh=${refresh}`, { signal });
 
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? "";
 

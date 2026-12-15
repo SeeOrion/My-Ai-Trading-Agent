@@ -195,3 +195,11 @@ header { gap: 16px; margin-bottom: 18px; } h1 { margin-bottom: 5px; font-size: c
 .selection-detail { display: grid; gap: 8px; font-size: 14px; }
 .selection-detail .tag { margin: 0; }
 .selection-settings small, .selection-detail small { line-height: 1.6; color: #526178; }
+.stock-scope { display: grid; gap: 8px; }
+.stock-scope label { display: grid; gap: 5px; color: #364864; font-size: 14px; }
+.stock-scope select, .stock-scope textarea {
+  width: 100%; border: 1px solid #cfd9e7; border-radius: 7px;
+  background: white; color: #223047; font: inherit; padding: 8px;
+}
+.stock-scope select { max-width: 320px; }
+.stock-scope textarea { resize: vertical; }

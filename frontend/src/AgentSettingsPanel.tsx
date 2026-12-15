@@ -9,6 +9,7 @@ function SelectionDetail({ data }: { data: StockSelectionAudit }) {
   const groups = Object.entries(data.groups);
   return <div className="selection-detail">
     <strong>行情第 {data.initial_rank} 名 → 复排第 {data.rank} 名</strong>
+    {data.coverage && <small>{data.coverage}</small>}
     <span>可比样本 {data.sample_size} 只 · 行情分 {Number(data.initial_score).toFixed(1)} · 因子实际权重 {(Number(data.factor_weight) * 100).toFixed(1)}%</span>
     {groups.length > 0 ? <div className="ai-factor-context">
       {groups.map(([name, value]) => <span className="tag info" key={name}>{name} {Number(value).toFixed(1)}</span>)}
@@ -23,10 +24,11 @@ function SelectionDetail({ data }: { data: StockSelectionAudit }) {
 
 export function AgentSettingsPanel({ accountId, isStock }: {accountId: string; isStock: boolean}) {
   const [config, setConfig] = useState<AgentSettings | null>(null);
+  const [symbols, setSymbols] = useState("");
   const [audits, setAudits] = useState<AgentAudit[]>([]);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  useEffect(() => { let active = true; Promise.all([fetchAgentSettings(accountId), fetchAgentAudits(accountId)]).then(([c,a]) => {if(active){setConfig(c.settings);setAudits(a);}}).catch(() => {if(active)setMessage("研究配置暂不可用，请重新打开账户设置。");}); return () => {active=false;}; }, [accountId]);
+  useEffect(() => { let active = true; Promise.all([fetchAgentSettings(accountId), fetchAgentAudits(accountId)]).then(([c,a]) => {if(active){setConfig(c.settings);setSymbols((c.settings.stock_symbols ?? []).join("，"));setAudits(a);}}).catch(() => {if(active)setMessage("研究配置暂不可用，请重新打开账户设置。");}); return () => {active=false;}; }, [accountId]);
   async function save(disable = false) {
     if (!config) return;
     if (isStock && !disable && (
@@ -37,10 +39,17 @@ export function AgentSettingsPanel({ accountId, isStock }: {accountId: string; i
       setMessage("因子权重须在 0% 到 100% 之间，规模扣分须在 0 到 10 分之间，每轮研究 1 到 10 只股票。");
       return;
     }
+    const selected = [...new Set(symbols.trim().toUpperCase().split(/[，,、；;\s]+/).filter(Boolean))];
+    if (!disable && isStock && config.stock_scope === "custom" && (!selected.length || selected.length > 300)) {
+      setMessage("指定股票池请填写 1 到 300 个本市场的股票代码。");
+      return;
+    }
     setBusy(true);
     try {
-      const next = disable ? {...(await fetchAgentSettings(accountId)).settings, position_enabled:false} : config;
-      const result = await saveAgentSettings(accountId, next); setConfig(result.settings);
+      const next = disable ? {...(await fetchAgentSettings(accountId)).settings, position_enabled:false} : {
+        ...config, stock_symbols: config.stock_scope === "custom" ? selected : config.stock_symbols,
+      };
+      const result = await saveAgentSettings(accountId, next); setConfig(result.settings); setSymbols(result.settings.stock_symbols.join("，"));
       setMessage(disable ? "持仓检验已关闭，旧研究结果不再用于后续交易。" : "本账户研究配置已保存；新配置从后续复核生效。");
     } catch (e) {setMessage(e instanceof Error ? e.message : "保存失败");} finally {setBusy(false);}
   }
@@ -49,7 +58,24 @@ export function AgentSettingsPanel({ accountId, isStock }: {accountId: string; i
   return <section className="panel"><h3>本账户研究 Agent</h3><p>买入研究固定启用。评分为研究尺度，权重与门槛是待验证参数，不代表盈利概率；个人纪律、资金及仓位约束独立执行。</p>
     {isStock && <fieldset className="selection-settings">
       <legend>股票候选排序</legend>
-      <p>行情前十中按可比因子重新排序，再依次提交买入研究。这里的权重只影响基础分。</p>
+      <div className="stock-scope">
+        <label>选股范围
+          <select value={config.stock_scope} onChange={e => setConfig({...config, stock_scope: e.target.value as AgentSettings["stock_scope"]})}>
+            <option value="market">动态全市场</option>
+            <option value="watchlist">仅我的自选股</option>
+            <option value="custom">指定股票池</option>
+          </select>
+        </label>
+        {config.stock_scope === "custom" && <label>股票代码（最多 300 只）
+          <textarea value={symbols} rows={3} placeholder="输入本市场代码，以逗号、空格或换行分隔" onChange={e => setSymbols(e.target.value)} />
+        </label>}
+        <small>{config.stock_scope === "market"
+          ? "从本市场有效快照筛选最多 300 只，盘中更新报价，入围前 30 只再按账户预算筛选，最多 10 只进入因子复排。"
+          : "仅在所选范围内筛选本市场股票。名单为空或没有合格股票时不扩大范围。"}
+          切换范围仅影响后续新买入，已有持仓继续复核。
+        </small>
+      </div>
+      <p>支持因子不设最低数量。缺失或中性因子不计为逆风。出现逆风时，支持项必须多于逆风项。因子仍会影响复排和仓位大小。</p>
       <div className="ai-simulation-controls">
         <label>因子权重上限（%）
           <input type="number" min={0} max={100} step={1} value={config.stock_factor_weight === "" ? "" : Number((Number(config.stock_factor_weight) * 100).toFixed(4))}
