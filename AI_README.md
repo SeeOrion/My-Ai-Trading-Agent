@@ -341,6 +341,14 @@ Tushare 日线（明确标记为日终/非实时）
 方法参考 [Fidelity ATR](https://www.fidelity.com/learning-center/trading-investing/technical-analysis/technical-indicator-guide/atr) 的波动自适应思路；
 具体参数及 2R 为本项目政策，不是机构收益承诺。定时检查不等于真实止损委托，跳空/停牌/数据延迟仍可能导致不在目标价成交。
 
+### A 股历史日线排查
+
+- 入口在 `interfaces/facade/research_workspace.py` 的 `historical_bars_provider`。只有 A 股股票使用双源日线。图表可读同花顺盘中蜡烛，因子与持仓复核只使用已收盘序列。收盘刷新传入 `unadjusted=True`，沿用 PostgreSQL 的 `closing_price_cache`。
+- `application/ashare_history.py` 合并进程内同标的请求，优先取当前收盘日缓存，未命中时依次尝试同花顺与 Tushare。单源最长等待七秒。`domain/service/daily_history.py` 校验日期、标的及量价。停牌日不插值，未验证的断档只保留最近一段连续日线。
+- `infrastructure/rpc/historical_bars.py` 负责 Tushare 的 `daily`、`adj_factor` 按标的和日期对齐、以目标交易日为基准前复权及成交量单位换算。`infrastructure/repo/adjusted_history.py` 使用独立 SQLite 文件缓存前复权窗口。切勿将前复权行情写入未复权的收盘价表。
+- 研究接口 `factor_analysis.daily_history` 返回来源、截止交易日和有效长度。来源后缀 `:cached` 表示命中本地缓存。模拟候选的 `research_notes` 可核对来源。前端调用 `POST /api/v1/technical/study` 读取图表数据。
+- 针对性测试位于 `backend/tests/application/test_ashare_history.py` 和 `backend/tests/infrastructure/market_data/test_tushare_history.py`。测试使用隔离目录和模拟接口，无需真实密钥。
+
 ### 内置 10 因子
 
 1. `momentum_20d`：20 日动量
