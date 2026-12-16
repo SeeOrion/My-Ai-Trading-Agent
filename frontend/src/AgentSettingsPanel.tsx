@@ -1,9 +1,20 @@
 import { useEffect, useState } from "react";
-import { AgentSettings, StockSelectionAudit, AgentAudit, fetchAgentSettings, saveAgentSettings, fetchAgentAudits } from "./api";
+import { AgentSettings, StockSelectionAudit, AgentAudit, EntryBudget, fetchAgentSettings, saveAgentSettings, fetchAgentAudits } from "./api";
 
 const labels: Record<string,string> = {completed:"完成", failed:"失败", timeout:"超时", insufficient_evidence:"证据不足", disabled:"已关闭或配置变化", token_limit:"达到用量上限", round_limit:"达到轮数上限", repeat_limit:"重复查询受限", usage_unknown:"用量未报告", invalid_tool:"工具参数无效", buy:"买入", skip:"跳过", hold:"持有", reduce:"减仓", exit:"退出", wait:"暂缓", pending:"等待规则审核", approved:"规则审核通过", full_exit:"清仓", partial_exit:"减仓", intact:"假设成立", weakened:"假设削弱", invalidated:"假设失效", unverifiable:"无法验证", event_veracity:"事件可信度", earnings_persistence:"盈利持续性", thesis_resilience:"假设抗风险性", quote:"行情", financials:"财务", news:"新闻", capital_flow:"资金流", factors:"因子", technical:"技术指标", position:"持仓检验", critical:"关键风险", major:"重大风险", minor:"一般风险"};
 Object.assign(labels, {running:"研究中", cancelled:"已取消", unavailable:"数据暂不可用"});
 const label = (value: string) => labels[value] ?? value;
+
+function BudgetDetail({ budget }: { budget: EntryBudget }) {
+  const amount = (value: string) => Number(value).toLocaleString("zh-CN", {
+    minimumFractionDigits: 2, maximumFractionDigits: 2,
+  });
+  return <div className="selection-detail">
+    <strong>建仓预算 {amount(budget.base)} → {amount(budget.target)}</strong>
+    <span>{budget.expected ? `适用因子可用 ${budget.observed}/${budget.expected} 项` : "没有适用的仓位因子"}
+      {" · "}保留原预算的 {(Number(budget.multiplier) * 100).toFixed(2)}%</span>
+  </div>;
+}
 
 function SelectionDetail({ data }: { data: StockSelectionAudit }) {
   const groups = Object.entries(data.groups);
@@ -75,7 +86,6 @@ export function AgentSettingsPanel({ accountId, isStock }: {accountId: string; i
           切换范围仅影响后续新买入，已有持仓继续复核。
         </small>
       </div>
-      <p>支持因子不设最低数量。缺失或中性因子不计为逆风。出现逆风时，支持项必须多于逆风项。因子仍会影响复排和仓位大小。</p>
       <div className="ai-simulation-controls">
         <label>因子权重上限（%）
           <input type="number" min={0} max={100} step={1} value={config.stock_factor_weight === "" ? "" : Number((Number(config.stock_factor_weight) * 100).toFixed(4))}
@@ -92,6 +102,8 @@ export function AgentSettingsPanel({ accountId, isStock }: {accountId: string; i
       </div>
       <small>每个因子至少需要 5 只可比股票，少于 3 组时自动降低权重。规模扣分仅针对样本内市值最低的 20%，缺失时跳过。前两项都设为 0 可沿用行情排序。</small>
     </fieldset>}
+    <p>支持因子不设最低数量。有逆风时，支持项须多于逆风项。中性项算可用，缺失项不算逆风。</p>
+    <small>新建仓按适用因子的完整度保留原预算的 25% 至 100%。数据越少，预算越低。计入滑点和费用后买不起最小交易单位时跳过，不调整已有持仓。</small>
     <label className="check"><input type="checkbox" checked={config.position_enabled} onChange={e=>setConfig({...config,position_enabled:e.target.checked})}/>启用持仓假设检验（保存后生效）</label>
     <button className="secondary" disabled={busy} onClick={()=>void save(true)}>立即关闭持仓检验</button>
     <div className="ai-simulation-controls">{fields.map(([key,title,min,max,step])=><label key={key}>{title}<input type="number" min={min} max={max} step={step} value={String(config[key])} onChange={e=>setConfig({...config,[key]:typeof config[key]==="number"?Number(e.target.value):e.target.value})}/></label>)}</div>
@@ -101,6 +113,7 @@ export function AgentSettingsPanel({ accountId, isStock }: {accountId: string; i
     {audits.map(a=><details key={a.audit_id}><summary>{a.symbol} · {a.kind==="buy"?"买入研究":"持仓检验"} · {label(a.status)} · {label(a.rule_review.action)} · {new Date(a.created_at).toLocaleString()}</summary>
       <p>基础分 {a.rule_review.workflow_score??"—"} / 研究分 {a.rule_review.research_score??a.report?.score??"—"} / 综合分 {a.rule_review.combined_score??"—"} · 用量 {a.tokens}</p>
       {a.rule_review.selection && <SelectionDetail data={a.rule_review.selection} />}
+      {a.rule_review.entry_budget && <BudgetDetail budget={a.rule_review.entry_budget} />}
       {a.rule_review.blockers?.map((b,i)=><p key={i}>{b}</p>)}
       {a.report&&<><p>买入假设：{a.report.thesis.text}</p><p>{label(a.report.thesis_state)} · 建议{label(a.report.recommendation)}</p>{Object.entries(a.report.dimensions).map(([key,d])=><p key={key}>{label(key)}：{d.score}，权重 {d.weight} · {d.text}</p>)}{a.report.support.map((s,i)=><p key={"s"+i}>支持：{s.text}</p>)}{a.report.opposition.map((s,i)=><p key={"o"+i}>反对：{s.text}</p>)}{a.report.risks.map((r,i)=><p key={"r"+i}>{label(r.severity)}：{r.text}<br/>原文依据：{r.source_quote}</p>)}{a.report.data_gaps.map((s,i)=><p key={"g"+i}>缺口：{s}</p>)}</>}
       <p>查询记录：{a.trace.map(t=>`${label(t.tool)}（${label(t.status)}，${new Date(t.started_at).toLocaleTimeString()}）`).join(" → ")}</p>

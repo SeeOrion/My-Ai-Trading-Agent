@@ -19,6 +19,13 @@ export interface StockSelectionAudit {
   size_percentile: string | null;
   size_penalty: string;
 }
+export interface EntryBudget {
+  observed: number;
+  expected: number;
+  base: string;
+  multiplier: string;
+  target: string;
+}
 export interface AgentAudit {
   audit_id: string; symbol: string; kind: string; status: string; created_at: string; tokens: number;
   report: null | { score: string; recommendation: string; thesis_state: string; thesis: {text: string};
@@ -26,7 +33,7 @@ export interface AgentAudit {
     risks: Array<{text: string; severity: string; source_quote: string}>; data_gaps: string[];
     dimensions: Record<string, {score: string; weight: string; text: string}> };
   trace: Array<{tool: string; status: string; started_at: string; evidence?: {source: string; retrieved_at: string; data: string}}>;
-  rule_review: {action: string; selection?: StockSelectionAudit | null; blockers?: string[]; workflow_score?: string; research_score?: string; combined_score?: string};
+  rule_review: {action: string; selection?: StockSelectionAudit | null; entry_budget?: EntryBudget | null; blockers?: string[]; workflow_score?: string; research_score?: string; combined_score?: string};
 }
 export const fetchAgentSettings = (id: string) => request<{generation: number; settings: AgentSettings}>(`/api/v1/ai-simulation/accounts/${id}/agent-settings`);
 export const saveAgentSettings = (id: string, settings: AgentSettings) => request<{generation: number; settings: AgentSettings}>(`/api/v1/ai-simulation/accounts/${id}/agent-settings`, {method: "PUT", body: JSON.stringify(settings)});

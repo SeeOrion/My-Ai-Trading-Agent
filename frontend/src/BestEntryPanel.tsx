@@ -27,6 +27,6 @@ export function BestEntryPanel() {
       {result.candidates.length < 3 && <div className="notice">本次有 {result.candidates.length} 只符合入场条件。休市后行情过期、预算不足或条件未达标时不会凑足三只。</div>}
       <div className="best-entry-grid">{result.candidates.map((item, index) => <article className="best-entry-card" key={item.symbol}><div className="panel-head"><strong>{index + 1}. {item.name || item.symbol}</strong><span className="tag info">复排基础分 {Number(item.score).toFixed(2)}</span></div><small>{item.symbol} · {item.source}</small><h3>{Number(item.price).toLocaleString(undefined, { maximumFractionDigits: 4 })}</h3><small>行情时间 {new Date(item.observed_at).toLocaleString()}</small><div className="best-entry-tags"><span className="tag">支持因子 {item.supportive}</span><span className="tag">不利因子 {item.adverse}</span><span className="tag">缺失因子 {item.missing_factors.length}</span></div><ul>{item.reasons.map((reason, i) => <li key={i}>{reason}</li>)}</ul></article>)}</div>
       {result.excluded.length > 0 && <details className="best-entry-excluded"><summary>查看未入选原因（{result.excluded.length}）</summary>{result.excluded.map(item => <p key={item.symbol}><strong>{item.symbol}</strong>：{item.reasons.join("；")}</p>)}</details>}
-      <small className="muted">各候选独立评估，不表示可以同时买入全部候选。支持因子没有最低数量要求。缺失项不算逆风。出现逆风时，支持项必须多于逆风项。个人纪律和资金约束仍独立生效。仅供研究，不保证收益。</small></>}
+      <small className="muted">各候选独立预估建仓预算，实际买入会重新审核。支持因子没有最低数量要求。缺失项会降低预算，不算逆风。出现逆风时，支持项必须多于逆风项。个人纪律和资金约束仍独立生效。</small></>}
   </section>;
 }
