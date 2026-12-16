@@ -1,15 +1,16 @@
-"""Historical daily OHLCV adapters used only by the technical-study context."""
+"""Daily OHLCV adapters for charting, factor research and paper valuations."""
 
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, datetime, timedelta
+import json
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from zoneinfo import ZoneInfo
+from http.client import HTTPSConnection
 
 from ai_trading_agent.domain.aggregate.market import Instrument
 from ai_trading_agent.domain.aggregate.technical import PriceBar
-from ai_trading_agent.domain.enums.market import Market
+from ai_trading_agent.domain.enums.market import InstrumentType, Market
 from ai_trading_agent.infrastructure.config.providers import (
     FutuSettings,
     HithinkFinanceSettings,
@@ -35,29 +36,110 @@ class HistoricalBarsProviderError(RuntimeError):
 
 
 class TushareHistoricalBarsProvider:
+    """Use one complete Tushare series and a fixed, already closed adjustment anchor."""
+
     name = "tushare"
 
-    def __init__(self, settings: TushareSettings) -> None:
+    def __init__(
+        self,
+        settings: TushareSettings,
+        *,
+        through: date,
+        unadjusted: bool = False,
+    ) -> None:
         self._settings = settings
+        self._through = through
+        self._unadjusted = unadjusted
 
     async def get_daily_bars(self, instrument: Instrument, limit: int) -> tuple[PriceBar, ...]:
-        if instrument.market is not Market.A_SHARE:
-            raise HistoricalBarsProviderError("Tushare historical bars only support A-share")
-        return await asyncio.to_thread(self._get_daily_bars_sync, instrument, limit)
-
-    def _get_daily_bars_sync(self, instrument: Instrument, limit: int) -> tuple[PriceBar, ...]:
+        if (
+            instrument.market is not Market.A_SHARE
+            or instrument.instrument_type is not InstrumentType.EQUITY
+        ):
+            raise HistoricalBarsProviderError("Tushare daily requires a mainland equity")
+        params = {
+            "ts_code": instrument.symbol,
+            "start_date": (self._through - timedelta(days=max(30, limit * 3))).strftime("%Y%m%d"),
+            "end_date": self._through.strftime("%Y%m%d"),
+        }
+        requests = [
+            asyncio.to_thread(
+                self._query, "daily", params, "ts_code,trade_date,open,high,low,close,vol"
+            )
+        ]
+        if not self._unadjusted:
+            requests.append(
+                asyncio.to_thread(
+                    self._query, "adj_factor", params, "ts_code,trade_date,adj_factor"
+                )
+            )
         try:
-            import tushare as ts
-        except ImportError as error:  # pragma: no cover
-            raise HistoricalBarsProviderError("Tushare SDK is not installed") from error
-        today = datetime.now(UTC).astimezone(ZoneInfo("Asia/Shanghai")).date()
-        frame = ts.pro_api(self._settings.token).daily(
-            ts_code=instrument.symbol,
-            start_date=(today - timedelta(days=limit * 3)).strftime("%Y%m%d"),
-            end_date=today.strftime("%Y%m%d"),
-            fields="trade_date,open,high,low,close,vol",
-        )
-        return _frame_to_bars(frame, instrument, limit)
+            frames = await asyncio.gather(*requests)
+            prices = self._index(frames[0], instrument)
+            factors = self._index(frames[1], instrument) if not self._unadjusted else None
+            if self._through not in prices:
+                raise HistoricalBarsProviderError("Tushare daily has no latest close")
+
+            def factor(day: date) -> Decimal:
+                if factors is None:
+                    return Decimal(1)
+                value = _decimal(factors[day]["adj_factor"])
+                if not value:
+                    raise HistoricalBarsProviderError("invalid adjustment factor")
+                return value
+
+            anchor = factor(self._through)
+            result = []
+            for day in sorted(prices)[-limit:]:
+                row = prices[day]
+                scale = factor(day) / anchor
+                result.append(
+                    PriceBar(
+                        instrument,
+                        day,
+                        *(_decimal(row[key]) * scale for key in ("open", "high", "low", "close")),
+                        volume=_decimal(row["vol"]) * 100,  # Tushare reports lots, Hithink shares.
+                    )
+                )
+            return tuple(result)
+        except HistoricalBarsProviderError:
+            raise
+        except Exception:
+            raise HistoricalBarsProviderError("Tushare daily history incomplete") from None
+
+    def _index(self, rows, instrument: Instrument) -> dict[date, dict]:
+        indexed = {}
+        for row in rows:
+            day = datetime.strptime(row["trade_date"], "%Y%m%d").date()
+            if row["ts_code"] != instrument.symbol or day > self._through or day in indexed:
+                raise HistoricalBarsProviderError("invalid symbol or date in Tushare history")
+            indexed[day] = row
+        return indexed
+
+    def _query(self, api: str, params: dict[str, str], fields: str) -> list[dict]:
+        # The installed SDK defaults to HTTP. Keep credentials in the POST body
+        # on the official TLS endpoint, with no redirects or raw error logging.
+        connection = HTTPSConnection("api.tushare.pro", timeout=5)
+        try:
+            body = json.dumps(
+                {
+                    "api_name": api,
+                    "params": params,
+                    "fields": fields,
+                    "token": self._settings.token,
+                }
+            )
+            connection.request("POST", "/", body, {"Content-Type": "application/json"})
+            response = connection.getresponse()
+            if response.status != 200:
+                raise HistoricalBarsProviderError("Tushare daily request failed")
+            payload = json.load(response)
+        finally:
+            connection.close()
+        if payload["code"] != 0:
+            raise HistoricalBarsProviderError("Tushare daily request rejected")
+        data = payload["data"]
+        return [dict(zip(data["fields"], row, strict=True)) for row in data["items"]]
 
 
 class HithinkAshareHistoricalBarsProvider:
@@ -66,7 +148,10 @@ class HithinkAshareHistoricalBarsProvider:
     name = "hithink_finance"
 
     def __init__(
-        self, settings: HithinkFinanceSettings, *, response_fetcher: ResponseFetcher | None = None,
+        self,
+        settings: HithinkFinanceSettings,
+        *,
+        response_fetcher: ResponseFetcher | None = None,
         adjust: str = "forward",
     ) -> None:
         if adjust not in {"none", "forward", "backward"}:
