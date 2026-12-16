@@ -16,6 +16,13 @@ class ProviderConfigurationError(RuntimeError):
     """Raised when an adapter is selected without its required configuration."""
 
 
+def adjusted_history_directory() -> Path:
+    configured = os.environ.get("A_SHARE_HISTORY_CACHE_DIR", "").strip()
+    if configured:
+        return Path(configured).expanduser()
+    return Path.home() / ".cache" / "ai-trading-agent"
+
+
 @dataclass(frozen=True, slots=True)
 class HithinkFinanceSettings:
     """Read the unified key from a private user-level source, never the project."""

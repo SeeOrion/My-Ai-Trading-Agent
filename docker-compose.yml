@@ -60,8 +60,10 @@ services:
     environment:
       DATABASE_PASSWORD_FILE: /run/private/postgres_password
       FUTU_OPEND_HOST: ${DOCKER_FUTU_OPEND_HOST:-host.docker.internal}
+      A_SHARE_HISTORY_CACHE_DIR: /var/cache/ai-trading-agent
     volumes:
       - postgres_credentials:/run/private:ro
+      - adjusted_history:/var/cache/ai-trading-agent
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -105,5 +107,6 @@ services:
         max-file: "3"
 
 volumes:
+  adjusted_history:
   postgres_data:
   postgres_credentials:
