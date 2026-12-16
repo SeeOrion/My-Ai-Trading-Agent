@@ -52,7 +52,11 @@ from ai_trading_agent.domain.service.simulation_exit import (
     review_exit_plan,
 )
 from ai_trading_agent.domain.service.simulation_failure import simulation_failure_message
-from ai_trading_agent.domain.service.stock_selection import comparable_screen, rank_stocks
+from ai_trading_agent.domain.service.stock_selection import (
+    comparable_screen,
+    entry_factor_ids,
+    rank_stocks,
+)
 from ai_trading_agent.infrastructure.market_data.exchange_calendar import ExchangeTradingCalendar
 from ai_trading_agent.infrastructure.repo.ai_simulation import SqlAlchemyAiSimulationRepository
 from ai_trading_agent.interfaces.facade.disciplines import (
@@ -315,6 +319,8 @@ async def _run_ai_simulation(app: FastAPI, request: AiSimulationRunRequest) -> A
                 simulated_candidate, AiSimulationEntryDecision(None, final_blockers)
             )
             continue
+        # Only the locked execution knows the final available cash and lot count.
+        decision_reports[-1] = replace(decision_reports[-1], research_notes=position.rationale)
         positions.append(position)
         existing_symbols.add(position.instrument.symbol)
         if len(positions) >= portfolio.max_positions:
@@ -334,7 +340,7 @@ async def _run_ai_simulation(app: FastAPI, request: AiSimulationRunRequest) -> A
     if unavailable_factor_ids:
         notices.append(
             "本轮存在数据缺口："
-            f"{'、'.join(unavailable_factor_ids)}。缺失因子仅作提示，不会单独阻止模拟建仓。"
+            f"{'、'.join(unavailable_factor_ids)}。缺失项不算逆风，按各标的因子完整度降低建仓预算。"
         )
 
     overview = await ai_simulation_overview(app, request.market, portfolio_id=portfolio.portfolio_id)
@@ -607,24 +613,22 @@ async def _save_reconfigured_portfolio(
 def _candidate_from_analysis(
     candidate, analysis: dict[str, object], strategies: tuple[StrategyProfile, ...]
 ) -> AiSimulationCandidate:  # type: ignore[no-untyped-def]
-    observations = tuple(analysis["observations"])
     requested = set().union(*(item.factor_ids for item in strategies)) if strategies else None
-    relevant = tuple(
-        item for item in observations if requested is None or item["identifier"] in requested
-    )
+    expected = entry_factor_ids(candidate.observation.instrument, requested)
+    observed = {str(item["identifier"]): item for item in analysis["observations"]}
     available = tuple(
-        str(item["identifier"]) for item in relevant if item["direction"] != "unavailable"
+        key for key in expected
+        if key in observed and observed[key]["direction"] in {"neutral", "supportive", "adverse"}
     )
-    unavailable = tuple(
-        str(item["identifier"]) for item in relevant if item["direction"] == "unavailable"
-    )
+    unavailable = tuple(key for key in expected if key not in available)
+    relevant = tuple(observed[key] for key in available)
     supportive = sum(item["direction"] == "supportive" for item in relevant)
     adverse = sum(item["direction"] == "adverse" for item in relevant)
     rationale = tuple(
         str(item["interpretation"]) for item in relevant if item["direction"] == "supportive"
     ) or tuple(candidate.reasons)
     strategy_context = tuple(
-        _strategy_factor_context(strategy, observations) for strategy in strategies
+        _strategy_factor_context(strategy, relevant) for strategy in strategies
     )
     return AiSimulationCandidate(
         symbol=candidate.observation.instrument.symbol,
@@ -639,7 +643,6 @@ def _candidate_from_analysis(
         factor_values=tuple(
             (str(item["identifier"]), Decimal(str(item["value"])))
             for item in relevant if item.get("value") is not None
-            and item["direction"] != "unavailable"
         ),
     )
 
@@ -803,12 +806,6 @@ async def _entry_inputs(candidate, strategies, *, include_news, bars_through=Non
         instrument, financial_snapshot=None, news_sentiment=news, bars_through=bars_through,
         include_quality=not strategies or any("return_on_equity" in s.factor_ids for s in strategies),
     )
-    # Preview may display a scoped news summary. Keep its vote out of the same
-    # stock gate as the simulation, where event quality belongs to buy research.
-    if not include_news or bars_through is not None:
-        analysis = {**analysis, "observations": [
-            f for f in analysis["observations"] if f["identifier"] != "news_sentiment"
-        ]}
     simulated = _candidate_from_analysis(candidate, analysis, strategies)
     return replace(simulated, rationale=(*simulated.rationale, note)) if note else simulated
 
@@ -835,8 +832,8 @@ async def _assess_entry_rules(
     if not _quote_is_current(observation):
         blockers += ("行情超过 30 分钟或时间异常，等待最新可验证价格。",)
     if blockers:
-        decision = AiSimulationEntryDecision(
-            None, tuple(dict.fromkeys((*blockers, *decision.blockers)))
+        decision = replace(
+            decision, allocation=None, blockers=tuple(dict.fromkeys((*blockers, *decision.blockers)))
         )
     return simulated, decision
 
@@ -893,7 +890,8 @@ async def best_entry_candidates(app: FastAPI, market: Market, *, refresh: bool =
                 "score": str(simulated.score),
                 "observed_at": candidate.observation.observed_at.isoformat(),
                 "source": candidate.observation.source,
-                "reasons": list(simulated.rationale),
+                "reasons": [decision.budget.explanation, *simulated.rationale]
+                if decision.budget else list(simulated.rationale),
                 "missing_factors": list(simulated.unavailable_factor_ids),
                 "supportive": simulated.supportive_factor_count,
                 "adverse": simulated.adverse_factor_count,

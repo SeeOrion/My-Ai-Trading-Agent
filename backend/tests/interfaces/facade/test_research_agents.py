@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal as D
 from types import SimpleNamespace
@@ -40,7 +42,7 @@ async def test_buy_gate_status_price_and_hard_constraints(monkeypatch, status, p
     )
     portfolio = AiSimulationPortfolio(uuid4(), "a_share", "CNY", D(100000), D(100000), 3)
     simulated = AiSimulationCandidate(
-        instrument.symbol, "测试", D(80), D(10), 2, 0, ("a", "b"), (), ()
+        instrument.symbol, "测试", D(80), D(10), 2, 0, ("a", "b"), ("c", "d"), ()
     )
     payload = {
         "generation": 1,
@@ -80,6 +82,65 @@ async def test_buy_gate_status_price_and_hard_constraints(monkeypatch, status, p
         assert result.score == 84
     else:
         assert repo.finish.call_args.args[1]["combined_score"] is None
+    if decision.allocation:
+        budget = repo.finish.call_args.args[1]["entry_budget"]
+        assert D(budget["base"]) == D(17250)
+        assert D(budget["target"]) == D(17250) * D("0.625")
+        assert decision.allocation.quantity == D(1000)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cash,quantity", [(30000, 300), (6000, 0)])
+async def test_execution_uses_locked_cash_and_applies_coverage_once(monkeypatch, cash, quantity):
+    instrument = Instrument("002475.SZ", Market.A_SHARE)
+    now = datetime.now(UTC)
+    candidate = RankedCandidate(
+        CandidateObservation(
+            instrument, "测试", D(10), D(1), D(10000), D(11), D(9), now, "test"
+        ),
+        D(80), ("基础评分",),
+    )
+    portfolio = AiSimulationPortfolio(uuid4(), "a_share", "CNY", D(100000), D(100000), 3)
+    simulated = AiSimulationCandidate(
+        instrument.symbol, "测试", D(84), D(10), 1, 0, ("a",), ("b",), ("研究审计：test",)
+    )
+    record = SimpleNamespace(payload={
+        "generation": 1, "started_at": now.isoformat(), "status": "completed",
+        "report": {"recommendation": "buy", "price_min": "9", "price_max": "11"},
+        "rule_review": {"action": "approved", "entry_budget": {"base": "16000"}},
+    })
+    session = SimpleNamespace(get=AsyncMock(return_value=record), scalar=AsyncMock())
+
+    @asynccontextmanager
+    async def guard(_):
+        yield session, SimpleNamespace(generation=1, settings={})
+
+    repo = SimpleNamespace(
+        get=AsyncMock(return_value=replace(portfolio, cash_balance=D(cash))),
+        list_open_positions=AsyncMock(return_value=[]),
+        save_position=AsyncMock(), save_trade=AsyncMock(), save_portfolio=AsyncMock(side_effect=lambda p: p),
+    )
+    monkeypatch.setattr(agents, "repository", lambda app: SimpleNamespace(guard=guard))
+    monkeypatch.setattr(simulation.SqlAlchemyAiSimulationRepository, "within_transaction", lambda _: repo)
+    monkeypatch.setattr(simulation, "_discipline_entry_blockers", AsyncMock(return_value=()))
+    monkeypatch.setattr(research_workspace, "latest_quote", AsyncMock(
+        return_value=Quote(instrument, D(10), now, "test"),
+    ))
+    live, position, blockers = await agents.execute_buy(object(), candidate, portfolio, (), simulated)
+    review = record.payload["rule_review"]
+    # With one supportive and one missing, keep 62.5% of (cash / 3 * 64%).
+    assert D(review["entry_budget"]["target"]) == D(cash) / 3 * D("0.40")
+    if quantity:
+        assert not blockers and review["action"] == "buy"
+        assert position.quantity == quantity
+        assert live.cash_balance == cash - position.quantity * position.average_cost
+        assert any("62.50%" in reason for reason in position.rationale)
+        repo.save_trade.assert_awaited_once()
+    else:
+        assert position is None and review["action"] == "skip"
+        assert "预算缺口" in blockers[0]
+        repo.save_trade.assert_not_awaited()
+        repo.save_position.assert_not_awaited()
 
 
 @pytest.mark.asyncio

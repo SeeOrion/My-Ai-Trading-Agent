@@ -317,6 +317,7 @@ async def buy_review(
             "selection": simulated.selection,
             "research_score": report.get("score"),
             "combined_score": str(score) if score is not None else None,
+            "entry_budget": decision.budget.audit() if decision.budget else None,
             "quote": {
                 "price": str(fresh.last_price),
                 "observed_at": fresh.observed_at.isoformat(),
@@ -576,11 +577,15 @@ async def execute_buy(app, candidate, portfolio, strategies, simulated):
             minimum_score=config.entry_threshold,
         )
         blockers.extend(decision.blockers)
+        final_review = {
+            **payload.get("rule_review", {}),
+            "entry_budget": decision.budget.audit() if decision.budget else None,
+        }
         if blockers or decision.allocation is None:
             record.payload = {
                 **payload,
                 "rule_review": {
-                    **payload.get("rule_review", {}),
+                    **final_review,
                     "action": "skip",
                     "blockers": blockers,
                 },
@@ -639,7 +644,7 @@ async def execute_buy(app, candidate, portfolio, strategies, simulated):
         record.payload = {
             **payload,
             "rule_review": {
-                **payload.get("rule_review", {}),
+                **final_review,
                 "action": "buy",
                 "quantity": str(position.quantity),
                 "fill_price": str(execution.fill_price),

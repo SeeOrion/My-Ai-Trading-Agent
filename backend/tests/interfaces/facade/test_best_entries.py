@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal as D
 from types import SimpleNamespace
@@ -9,7 +10,7 @@ import pytest
 from ai_trading_agent.domain.aggregate.ai_simulation import AiSimulationPortfolio
 from ai_trading_agent.domain.aggregate.candidate import CandidateObservation, RankedCandidate
 from ai_trading_agent.domain.aggregate.market import Instrument
-from ai_trading_agent.domain.enums.market import Market
+from ai_trading_agent.domain.enums.market import InstrumentType, Market
 from ai_trading_agent.interfaces.facade import ai_simulation as facade
 from ai_trading_agent.interfaces.facade import news_research
 
@@ -70,6 +71,8 @@ async def test_preview_reuses_entry_checks_caps_three_and_never_writes(monkeypat
     result = await facade.best_entry_candidates(object(), Market.A_SHARE)
     assert len(result["candidates"]) == 3
     assert result["candidates"][0]["symbol"] == "600000.SH"
+    assert "2/9" in result["candidates"][0]["reasons"][0]
+    assert "41.67%" in result["candidates"][0]["reasons"][0]
     assert not result["excluded"]
     assert "未指定单一模拟账户" in result["account_basis"]
 
@@ -111,4 +114,35 @@ async def test_missing_factors_are_not_automatically_a_rejection(monkeypatch):
         object(), candidate(), portfolio, (), 0
     )
     assert decision.allocation is not None
-    assert len(simulated.unavailable_factor_ids) == 2
+    # Missing rows count as gaps just like explicit unavailable observations.
+    assert len(simulated.unavailable_factor_ids) == 9
+    assert decision.budget.multiplier == D("0.25")
+
+
+def test_strategy_union_is_counted_once_and_news_is_reserved_for_research():
+    data = analysis("neutral")
+    data["observations"].append({
+        "identifier": "news_sentiment", "direction": "adverse", "interpretation": "新闻",
+    })
+    strategies = (
+        SimpleNamespace(name="甲", factor_ids=("momentum_20d", "return_on_equity")),
+        SimpleNamespace(name="乙", factor_ids=("momentum_20d", "news_sentiment")),
+    )
+    result = facade._candidate_from_analysis(candidate(), data, strategies)
+    assert result.available_factor_ids == ("momentum_20d",)
+    assert result.unavailable_factor_ids == ("return_on_equity",)
+    assert result.supportive_factor_count == result.adverse_factor_count == 0
+
+
+@pytest.mark.parametrize("instrument", [
+    Instrument("510300.SH", Market.A_SHARE, InstrumentType.ETF),
+    Instrument("00700", Market.HONG_KONG),
+    Instrument("AAPL", Market.UNITED_STATES),
+])
+def test_unsupported_financial_inputs_do_not_lower_coverage(instrument):
+    item = candidate()
+    item = replace(item, observation=replace(item.observation, instrument=instrument))
+    result = facade._candidate_from_analysis(item, analysis(), ())
+    assert len(result.available_factor_ids) == 2
+    assert len(result.unavailable_factor_ids) == 4
+    assert "return_on_equity" not in result.unavailable_factor_ids
