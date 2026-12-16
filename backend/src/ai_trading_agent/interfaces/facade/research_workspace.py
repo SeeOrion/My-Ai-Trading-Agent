@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI
 
@@ -14,6 +15,7 @@ from ai_trading_agent.application.a_share_quote_failover import (
     AShareQuoteFailover,
     get_single_quote,
 )
+from ai_trading_agent.application.ashare_history import AshareDailyHistory
 from ai_trading_agent.application.candidates import (
     CandidateScreen,
     FailoverMarketCandidateProvider,
@@ -57,7 +59,10 @@ from ai_trading_agent.infrastructure.config.providers import (
     ProviderConfigurationError,
     TencentQuoteSettings,
     TushareSettings,
+    adjusted_history_directory,
 )
+from ai_trading_agent.infrastructure.market_data.exchange_calendar import ExchangeTradingCalendar
+from ai_trading_agent.infrastructure.repo.adjusted_history import SQLiteAdjustedHistoryCache
 from ai_trading_agent.infrastructure.repo.market_scans import SqlAlchemyMarketScanRepository
 from ai_trading_agent.infrastructure.repo.strategies import SqlAlchemyStrategyProfileRepository
 from ai_trading_agent.infrastructure.rpc.akshare_news import AkshareNewsProvider
@@ -65,6 +70,7 @@ from ai_trading_agent.infrastructure.rpc.futu_market import FutuMarketDataProvid
 from ai_trading_agent.infrastructure.rpc.historical_bars import (
     FutuHistoricalBarsProvider,
     HithinkAshareHistoricalBarsProvider,
+    TushareHistoricalBarsProvider,
 )
 from ai_trading_agent.infrastructure.rpc.hithink_funds import (
     HithinkFundHistoricalBarsProvider,
@@ -446,6 +452,9 @@ async def builtin_factor_analysis(
             provider = historical_bars_provider(instrument)
             fetched = await asyncio.wait_for(provider.get_daily_bars(instrument, limit=90), 17)
             if bars_through is not None:
+                if (isinstance(provider, AshareDailyHistory) and fetched
+                        and fetched[-1].session_date != bars_through):
+                    return (), None, "复核期间已切换收盘日，等待按新交易日重新计算。"
                 fetched = tuple(b for b in fetched if b.session_date <= bars_through)
                 dates = {b.session_date for b in fetched}
                 if (len(dates) != len(fetched) or bars_through not in dates
@@ -514,6 +523,11 @@ async def builtin_factor_analysis(
     )
     return {
         "observed_at": analysis.observed_at.isoformat(),
+        "daily_history": {
+            "source": technical_source,
+            "through": bars[-1].session_date.isoformat(),
+            "count": len(bars),
+        } if bars else None,
         "available_count": analysis.available_count,
         "total_count": len(analysis.observations),
         "supportive_count": analysis.supportive_count,
@@ -564,7 +578,7 @@ async def watchlist_financial_detail(instrument: Instrument):  # type: ignore[no
 async def technical_study(query: TechnicalRequest) -> TechnicalResponse:
     """Compose source selection at the interface edge, not in the domain."""
     instrument = instrument_from_query(query)
-    provider = historical_bars_provider(instrument)
+    provider = historical_bars_provider(instrument, live_chart=True)
     study = await AnalyzeTechnicalStudyHandler(provider).handle(
         instrument, query.timeframe, limit=query.limit
     )
@@ -625,7 +639,9 @@ async def historical_daily_bars(instrument: Instrument, *, limit: int = 90) -> t
     return await historical_bars_provider(instrument).get_daily_bars(instrument, limit)
 
 
-def historical_bars_provider(instrument: Instrument, *, unadjusted: bool = False) -> HistoricalBarsProvider:
+def historical_bars_provider(
+    instrument: Instrument, *, unadjusted: bool = False, live_chart: bool = False,
+) -> HistoricalBarsProvider:
     """Centralize market-specific OHLCV selection for every focused use case."""
     load_runtime_environment()
     if _is_exchange_etf(instrument):
@@ -636,8 +652,24 @@ def historical_bars_provider(instrument: Instrument, *, unadjusted: bool = False
             "可使用基金研究页查看净值和回撤。"
         )
     if instrument.market is Market.A_SHARE:
-        return HithinkAshareHistoricalBarsProvider(
-            HithinkFinanceSettings.from_environment(), adjust="none" if unadjusted else "forward",
+        calendar = ExchangeTradingCalendar()
+        now = datetime.now(ZoneInfo("Asia/Shanghai"))
+        through = calendar.latest_completed_session(instrument.market, now)
+        intraday = now.date() > through and calendar.is_trading_day(instrument.market, now)
+        # Resolve credentials lazily: a missing primary key must not suppress the
+        # independent fallback or prevent reading a completed local window.
+        return AshareDailyHistory(
+            lambda: HithinkAshareHistoricalBarsProvider(
+                HithinkFinanceSettings.from_environment(),
+                adjust="none" if unadjusted else "forward",
+            ),
+            lambda: TushareHistoricalBarsProvider(
+                TushareSettings.from_environment(), through=through, unadjusted=unadjusted,
+            ),
+            sessions=calendar.sessions_through(instrument.market, through),
+            provisional=now.date() if intraday else None,
+            cache=None if unadjusted else SQLiteAdjustedHistoryCache(adjusted_history_directory()),
+            live_chart=live_chart,
         )
     return FutuHistoricalBarsProvider(FutuSettings.from_environment(), unadjusted=unadjusted)
 

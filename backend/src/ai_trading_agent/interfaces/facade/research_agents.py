@@ -104,7 +104,11 @@ async def run_research(app, account, instrument, strategies, *, kind, position=N
                     instrument_type=instrument.instrument_type,
                 )
             )
-            value = {"assessment": study.assessment, "indicators": study.indicators}
+            value = {
+                "source": study.source,
+                "through": study.bars[-1]["date"],
+                "assessment": study.assessment, "indicators": study.indicators,
+            }
         else:
             if "research" not in cache:
                 cache["research"] = await research(

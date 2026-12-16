@@ -807,6 +807,15 @@ async def _entry_inputs(candidate, strategies, *, include_news, bars_through=Non
         include_quality=not strategies or any("return_on_equity" in s.factor_ids for s in strategies),
     )
     simulated = _candidate_from_analysis(candidate, analysis, strategies)
+    history = analysis.get("daily_history")
+    if history and instrument.market is Market.A_SHARE and instrument.instrument_type is InstrumentType.EQUITY:
+        source, _, cached = history["source"].partition(":")
+        label = {"hithink_finance": "同花顺", "tushare": "Tushare"}.get(source, source)
+        source_note = (
+            f"量价因子使用{label}{'本地缓存' if cached else ''}的前复权日线，"
+            f"截至 {history['through']}，共 {history['count']} 条。"
+        )
+        simulated = replace(simulated, rationale=(*simulated.rationale, source_note))
     return replace(simulated, rationale=(*simulated.rationale, note)) if note else simulated
 
 

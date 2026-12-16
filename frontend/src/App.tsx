@@ -70,6 +70,8 @@ const uiValueLabels: Record<string, string> = {
   hithink_finance_fund: "同花顺基金数据",
   hithink_finance_index: "同花顺指数数据",
   hithink_finance: "同花顺金融数据",
+  "hithink_finance:cached": "同花顺金融数据（本地缓存）",
+  "tushare:cached": "Tushare Pro（本地缓存）",
   tencent_public: "腾讯公开行情",
   tushare: "Tushare Pro",
   futu: "富途 OpenD",
