@@ -7,7 +7,13 @@ from decimal import Decimal
 from uuid import UUID
 
 from ai_trading_agent.domain.aggregate.ai_simulation import AiSimulationPortfolio
-from ai_trading_agent.domain.service.simulated_execution import quantity_for_cash_budget
+from ai_trading_agent.domain.service.simulated_execution import (
+    estimate_simulated_execution,
+    quantity_for_cash_budget,
+)
+
+# Uncalibrated exposure floor, relative to the existing risk budget, not equity.
+MIN_BUDGET_FRACTION = Decimal("0.25")
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,9 +41,49 @@ class AiSimulationAllocation:
 
 
 @dataclass(frozen=True, slots=True)
+class EntryBudget:
+    """Apply the coverage adjustment once, before rounding down to lots."""
+
+    base: Decimal
+    observed: int
+    expected: int
+
+    @property
+    def multiplier(self) -> Decimal:
+        if not self.expected:
+            return MIN_BUDGET_FRACTION
+        return MIN_BUDGET_FRACTION + (1 - MIN_BUDGET_FRACTION) * self.observed / self.expected
+
+    @property
+    def target(self) -> Decimal:
+        return self.base * self.multiplier
+
+    @property
+    def explanation(self) -> str:
+        coverage = (
+            f"适用因子可用 {self.observed}/{self.expected} 项"
+            if self.expected else "所选策略没有适用的仓位因子"
+        )
+        return (
+            f"{coverage}，保留原预算的 {self.multiplier:.2%}，"
+            f"建仓预算 {self.base:.2f} → {self.target:.2f}。"
+        )
+
+    def audit(self) -> dict[str, int | str]:
+        return {
+            "observed": self.observed,
+            "expected": self.expected,
+            "base": str(self.base),
+            "multiplier": str(self.multiplier),
+            "target": str(self.target),
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class AiSimulationEntryDecision:
     allocation: AiSimulationAllocation | None
     blockers: tuple[str, ...]
+    budget: EntryBudget | None = None
 
 
 def reconfigure_simulation_portfolio(
@@ -164,20 +210,31 @@ def evaluate_simulated_entry(
         / Decimal("20"),
     )
     confidence = min(Decimal("0.85"), Decimal("0.45") + score_component + factor_component)
-    target_budget = amount_cap * confidence
+    available = set(candidate.available_factor_ids)
+    missing = set(candidate.unavailable_factor_ids)
+    budget = EntryBudget(
+        base=amount_cap * confidence,
+        observed=len(available - missing),
+        expected=len(available | missing),
+    )
     quantity = quantity_for_cash_budget(
-        cash_budget=target_budget,
+        cash_budget=budget.target,
         reference_price=candidate.last_price,
         lot_size=lot_size,
     )
     if quantity <= 0:
+        minimum = estimate_simulated_execution(
+            side="buy", reference_price=candidate.last_price, quantity=lot_size
+        ).cash_required
         return AiSimulationEntryDecision(
             None,
             (
-                "风险预算不足以覆盖最小交易单位："
+                "风险预算不足以覆盖最小交易单位。"
                 f"当前价格 {candidate.last_price}，最小单位 {lot_size}，"
-                f"单仓上限 {amount_cap:.2f}，按评分和已观测因子分配后预算 {target_budget:.2f}。",
+                f"计入滑点和费用约需 {minimum:.2f}，预算缺口约 {minimum - budget.target:.2f}。"
+                f"{budget.explanation}",
             ),
+            budget,
         )
     amount = quantity * candidate.last_price
     return AiSimulationEntryDecision(
@@ -192,12 +249,14 @@ def evaluate_simulated_entry(
                     f"已观测因子中支持 {candidate.supportive_factor_count} 项、"
                     f"逆风 {candidate.adverse_factor_count} 项。"
                 ),
+                budget.explanation,
                 (
-                    "按剩余槽位、单标的上限与证据强度分配 "
+                    "按剩余槽位、单标的上限、证据强度及完整度分配 "
                     f"{amount / initial_capital * Decimal('100'):.2f}% 本金。"
                 ),
                 *candidate.rationale,
             ),
         ),
         (),
+        budget,
     )

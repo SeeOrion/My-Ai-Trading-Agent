@@ -8,15 +8,19 @@ from statistics import mean
 
 from ai_trading_agent.domain.ability.factors import percentile_scores
 from ai_trading_agent.domain.aggregate.candidate import RankedCandidate
-from ai_trading_agent.domain.enums.market import InstrumentType
+from ai_trading_agent.domain.aggregate.market import Instrument
+from ai_trading_agent.domain.enums.market import InstrumentType, Market
 
 # A second valuation metric must not double the weight of valuation. Reversal is
 # already signed by factor_analysis. News belongs to the research agent.
-FAMILIES = {
+PRICE_FAMILIES = {
     "趋势": ("momentum_20d", "moving_average_trend"),
     "反转": ("short_reversal_5d", "rsi_14"),
     "低波动": ("volatility_20d",),
     "量能": ("relative_volume_20d",),
+}
+FAMILIES = {
+    **PRICE_FAMILIES,
     "估值": ("earnings_yield", "book_to_price"),
     "质量": ("return_on_equity",),
 }
@@ -26,6 +30,20 @@ ZERO = Decimal(0)
 HUNDRED = Decimal(100)
 DEFAULT_FACTOR_WEIGHT = Decimal("0.10")
 DEFAULT_SIZE_PENALTY = ZERO
+
+
+def entry_factor_ids(instrument: Instrument, requested: set[str] | None) -> tuple[str, ...]:
+    """Fix the denominator before looking at which data sources responded."""
+    # The current entry workflow collects company valuation and disclosed ROE
+    # only for mainland equities. News is examined separately by the agent.
+    mainland_stock = (
+        instrument.market is Market.A_SHARE and instrument.instrument_type is InstrumentType.EQUITY
+    )
+    families = FAMILIES if mainland_stock else PRICE_FAMILIES
+    return tuple(
+        key for keys in families.values() for key in keys
+        if requested is None or key in requested
+    )
 
 
 @dataclass(frozen=True, slots=True)
