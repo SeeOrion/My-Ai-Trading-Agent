@@ -24,6 +24,13 @@ _CALENDAR_NAMES = {
 class ExchangeTradingCalendar:
     """Use maintained exchange schedules and fail closed outside their known range."""
 
+    @staticmethod
+    @lru_cache(maxsize=16)
+    def sessions_through(market: Market, through: date) -> tuple[date, ...]:
+        sessions = _calendar(market).sessions
+        stop = sessions.get_loc(Timestamp(through)) + 1
+        return tuple(sessions[:stop].date)
+
     def latest_completed_session(self, market: Market, now: datetime) -> date:
         calendar = _calendar(market)
         instant = _aware_utc(now)
