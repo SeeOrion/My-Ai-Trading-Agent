@@ -55,6 +55,7 @@ from ai_trading_agent.domain.service.simulation_failure import simulation_failur
 from ai_trading_agent.domain.service.stock_selection import (
     comparable_screen,
     entry_factor_ids,
+    family_votes,
     rank_stocks,
 )
 from ai_trading_agent.infrastructure.market_data.exchange_calendar import ExchangeTradingCalendar
@@ -110,7 +111,7 @@ async def resolve_simulation_account(repository, market, portfolio_id=None):
     return accounts[0] if accounts else None
 
 
-async def create_simulation_account(app: FastAPI, request: AiSimulationRunRequest):
+async def create_simulation_account(app: FastAPI, request: AiSimulationRunRequest, *, initial_settings=None):
     await _validate_account_disciplines(app, request.market, request.discipline_ids or ())
     strategies = await _select_strategies(app, request.market, request.strategy_ids)
     _ensure_requested_strategies(request.strategy_ids, strategies)
@@ -119,7 +120,11 @@ async def create_simulation_account(app: FastAPI, request: AiSimulationRunReques
     account = AiSimulationPortfolio(uuid4(), request.market.value,
         _currency_for_market(request.market), request.initial_capital, request.initial_capital,
         request.max_positions, request.strategy_ids, discipline_ids=request.discipline_ids or (), account_type=request.account_type)
-    return await ai_simulation_repository(app).save_portfolio(account)
+    if initial_settings is None:
+        return await ai_simulation_repository(app).save_portfolio(account)
+    return await ai_simulation_repository(app).save_portfolio(
+        account, initial_settings=initial_settings.model_dump(mode="json")
+    )
 
 
 async def run_ai_simulation(app: FastAPI, request: AiSimulationRunRequest) -> AiSimulationOverview:
@@ -214,16 +219,30 @@ async def _run_ai_simulation(app: FastAPI, request: AiSimulationRunRequest) -> A
         portfolio = await _save_reconfigured_portfolio(
             repository, portfolio, positions, request, strategies
         )
-    held_at_start = {item.instrument.symbol for item in positions}
-    portfolio, positions, discipline_notices = await _apply_position_exits(
-        app, repository, portfolio, positions, strategies
-    )
-    # Baseline protections finish for EVERY position before optional model work.
     from ai_trading_agent.interfaces.facade import research_agents
-    portfolio, positions, agent_notices = await research_agents.review_positions(
-        app, repository, portfolio, positions, strategies
-    )
-    discipline_notices = (*discipline_notices, *agent_notices)
+    from ai_trading_agent.interfaces.facade.news_research import skip_news_model
+
+    account_id = portfolio.portfolio_id
+    try:
+        await research_agents.repository(app).ensure(account_id)
+        generation, config = await research_agents.settings(app, account_id)
+    except Exception:
+        generation, config = None, AgentSettings(use_llm=False)
+    held_at_start = {item.instrument.symbol for item in positions}
+    # Base protections run even if account policy cannot be loaded.
+    token = skip_news_model.set(not config.use_llm or
+                                research_agents.circuit(app).snapshot()["state"] == "paused")
+    try:
+        portfolio, positions, discipline_notices = await _apply_position_exits(
+            app, repository, portfolio, positions, strategies
+        )
+    finally:
+        skip_news_model.reset(token)
+    if config.use_llm and config.position_enabled:
+        portfolio, positions, agent_notices = await research_agents.review_positions(
+            app, repository, portfolio, positions, strategies
+        )
+        discipline_notices = (*discipline_notices, *agent_notices)
     existing_symbols = held_at_start | {item.instrument.symbol for item in positions}
     notices: list[str] = [
         "模拟账户只记录模拟成交，不会发送真实订单。",
@@ -249,20 +268,21 @@ async def _run_ai_simulation(app: FastAPI, request: AiSimulationRunRequest) -> A
     decision_reports: list[AiSimulationDecisionReport] = []
 
     rows = []
-    config = AgentSettings()
-    generation = None
-    if len(positions) >= portfolio.max_positions:
+    if generation is not None:
+        notices.append("决策模式 · " + ("LLM 辅助" if config.use_llm else "纯量化")
+                       + (" · 分组表决" if config.factor_policy == "groups" else " · 逐项表决"))
+    if generation is None:
+        notices.append("账户决策配置读取失败，仅执行基础卖出保护，本轮禁止新建仓。")
+    elif len(positions) >= portfolio.max_positions:
         notices.append(f"持仓数已达到上限 {portfolio.max_positions}，本轮仅复核持仓。")
     elif portfolio.cash_balance <= 0:
         notices.append("可用现金不足，本轮仅复核持仓。")
     elif portfolio.account_type == "etf":
-        screen, etf_notices = await etf_candidates(app)
+        screen, etf_notices = await etf_candidates(app, scope=config.etf_scope)
         notices.extend(etf_notices)
         rows = [_EntryRow(c) for c in screen.candidates
                 if c.observation.instrument.instrument_type is InstrumentType.ETF]
     else:
-        await research_agents.repository(app).ensure(portfolio.portfolio_id)
-        generation, config = await research_agents.settings(app, portfolio.portfolio_id)
         screen, _ = await _screen_for_account(
             app, portfolio, config, strategies, existing_symbols, len(positions),
             refresh=request.trigger == "manual",
@@ -271,6 +291,7 @@ async def _run_ai_simulation(app: FastAPI, request: AiSimulationRunRequest) -> A
         rows = await _stock_pool(screen, portfolio, strategies, existing_symbols, config)
 
     researched = 0
+    mode = "llm" if config.use_llm else "quant"
     for row in rows:
         candidate = row.candidate
         symbol = candidate.observation.instrument.symbol
@@ -280,55 +301,82 @@ async def _run_ai_simulation(app: FastAPI, request: AiSimulationRunRequest) -> A
                 decision="already_held" if symbol in existing_symbols else "skip",
                 supportive_factor_count=0, adverse_factor_count=0,
                 available_factor_ids=(), unavailable_factor_ids=(),
+                stage="excluded", mode=mode,
                 blockers=(row.blocked or "该标的已持有或本轮刚卖出，不重复建仓。",),
             ))
             continue
-        simulated_candidate, decision = await _assess_entry_rules(
-            app, candidate, portfolio, strategies, len(positions),
-            agent_entry=True, prepared=row.simulated,
-        )
-        if decision.allocation is not None and generation is not None:
-            ceiling = config.policy().combined_score(candidate.score, Decimal(100))
-            if ceiling < config.entry_threshold:
-                decision = AiSimulationEntryDecision(None, (
-                    f"即使研究满分，综合分上限 {ceiling:.2f} 仍低于 {config.entry_threshold}。",
-                ))
-            elif researched >= config.stock_research_limit:
-                decision = AiSimulationEntryDecision(None, (
-                    f"已用完本轮 {config.stock_research_limit} 只股票的研究额度，留待下轮。",
-                ))
-            elif (await research_agents.settings(app, portfolio.portfolio_id))[0] != generation:
-                decision = AiSimulationEntryDecision(None, ("选股配置已变更，等待下一轮重新排序。",))
+        try:
+            simulated_candidate, decision = await _assess_entry_rules(
+                app, candidate, portfolio, strategies, len(positions),
+                agent_entry=True, prepared=row.simulated, config=config,
+            )
+        except Exception:
+            decision_reports.append(AiSimulationDecisionReport(
+                symbol=symbol, display_name=candidate.observation.name, score=candidate.score,
+                decision="skip", supportive_factor_count=0, adverse_factor_count=0,
+                available_factor_ids=(), unavailable_factor_ids=(), stage="excluded", mode=mode,
+                blockers=("因子或纪律检查不可用，暂缓建仓。",),
+            ))
+            continue
+        stage = "rules"
         if decision.allocation is not None:
-            researched += 1
             try:
-                simulated_candidate, decision = await research_agents.buy_review(
-                    app, candidate, portfolio, strategies, len(positions), simulated_candidate,
-                    decision, expected_generation=generation,
-                )
+                current_generation, _ = await research_agents.settings(app, account_id)
             except Exception:
-                decision = AiSimulationEntryDecision(None, ("买入研究或审计不可用，暂缓新建仓。",))
-        decision_reports.append(_decision_report(simulated_candidate, decision))
+                current_generation = None
+            if current_generation is None:
+                decision = AiSimulationEntryDecision(None, ("无法核实账户决策设置，暂停建仓。",))
+            elif current_generation != generation:
+                decision = AiSimulationEntryDecision(None, ("账户配置已变更，等待下一轮。",))
+            elif not config.use_llm:
+                stage = "quant"
+                try:
+                    simulated_candidate = await research_agents.quant_review(
+                        app, portfolio, simulated_candidate, decision, config, generation,
+                        candidate.observation.observed_at,
+                    )
+                except Exception:
+                    decision = AiSimulationEntryDecision(None, ("纯量化审核记录不可用，暂缓建仓。",))
+            elif config.policy().combined_score(candidate.score, Decimal(100)) < config.entry_threshold:
+                decision = AiSimulationEntryDecision(None, ("即使研究满分也无法达到综合门槛。",))
+            elif researched >= config.stock_research_limit:
+                stage = "limit"
+                decision = AiSimulationEntryDecision(None, (
+                    f"已用完本轮 {config.stock_research_limit} 只标的的研究额度，留待下轮。",
+                ))
+            else:
+                stage = "research"
+                researched += 1
+                try:
+                    simulated_candidate, decision = await research_agents.buy_review(
+                        app, candidate, portfolio, strategies, len(positions), simulated_candidate,
+                        decision, expected_generation=generation,
+                    )
+                except Exception:
+                    decision = AiSimulationEntryDecision(None, ("买入研究或审计不可用，暂缓新建仓。",))
+        decision_reports.append(replace(
+            _decision_report(simulated_candidate, decision), stage=stage, mode=mode
+        ))
         if decision.allocation is None:
             continue
         portfolio, position, final_blockers = await research_agents.execute_buy(
             app, candidate, portfolio, strategies, simulated_candidate
         )
         if position is None:
-            decision_reports[-1] = _decision_report(
-                simulated_candidate, AiSimulationEntryDecision(None, final_blockers)
+            decision_reports[-1] = replace(
+                _decision_report(simulated_candidate, AiSimulationEntryDecision(None, final_blockers)),
+                stage="execution", mode=mode,
             )
             continue
         # Only the locked execution knows the final available cash and lot count.
-        decision_reports[-1] = replace(decision_reports[-1], research_notes=position.rationale)
+        decision_reports[-1] = replace(decision_reports[-1], stage="buy", research_notes=position.rationale)
         positions.append(position)
         existing_symbols.add(position.instrument.symbol)
         if len(positions) >= portfolio.max_positions:
             break
 
-    if generation is not None:
+    if config.use_llm:
         notices.append(
-            f"股票复排上限权重 {config.stock_factor_weight:.0%}，"
             f"本轮使用买入研究额度 {researched}/{config.stock_research_limit} 只。"
         )
 
@@ -611,7 +659,7 @@ async def _save_reconfigured_portfolio(
 
 
 def _candidate_from_analysis(
-    candidate, analysis: dict[str, object], strategies: tuple[StrategyProfile, ...]
+    candidate, analysis: dict[str, object], strategies: tuple[StrategyProfile, ...], *, grouped=False
 ) -> AiSimulationCandidate:  # type: ignore[no-untyped-def]
     requested = set().union(*(item.factor_ids for item in strategies)) if strategies else None
     expected = entry_factor_ids(candidate.observation.instrument, requested)
@@ -630,7 +678,11 @@ def _candidate_from_analysis(
     strategy_context = tuple(
         _strategy_factor_context(strategy, relevant) for strategy in strategies
     )
+    votes = family_votes({k: observed[k]["direction"] for k in available}) if grouped else None
+    if votes:
+        rationale = (f"同类因子合并，支持 {votes[0]} 组，逆风 {votes[1]} 组。", *rationale)
     return AiSimulationCandidate(
+        grouped_votes=votes,
         symbol=candidate.observation.instrument.symbol,
         display_name=candidate.observation.name,
         score=candidate.score,
@@ -740,7 +792,7 @@ async def _stock_pool(screen, portfolio, strategies, held, config, *, preview=Fa
             token = skip_news_model.set(True)
             try:
                 simulated = await asyncio.wait_for(
-                    _entry_inputs(candidate, strategies, include_news=preview, bars_through=cutoff),
+                    _entry_inputs(candidate, strategies, include_news=preview, bars_through=cutoff, grouped=config.factor_policy == "groups"),
                     timeout=45,
                 )
                 return _EntryRow(candidate, simulated)
@@ -787,7 +839,7 @@ async def _stock_pool(screen, portfolio, strategies, held, config, *, preview=Fa
     return [*result, *(r for r in rows if r.blocked)]
 
 
-async def _entry_inputs(candidate, strategies, *, include_news, bars_through=None):
+async def _entry_inputs(candidate, strategies, *, include_news, bars_through=None, grouped=False):
     from ai_trading_agent.interfaces.facade.news_research import instrument_news_research
 
     instrument = candidate.observation.instrument
@@ -806,7 +858,7 @@ async def _entry_inputs(candidate, strategies, *, include_news, bars_through=Non
         instrument, financial_snapshot=None, news_sentiment=news, bars_through=bars_through,
         include_quality=not strategies or any("return_on_equity" in s.factor_ids for s in strategies),
     )
-    simulated = _candidate_from_analysis(candidate, analysis, strategies)
+    simulated = _candidate_from_analysis(candidate, analysis, strategies, grouped=grouped)
     history = analysis.get("daily_history")
     if history and instrument.market is Market.A_SHARE and instrument.instrument_type is InstrumentType.EQUITY:
         source, _, cached = history["source"].partition(":")
@@ -820,13 +872,16 @@ async def _entry_inputs(candidate, strategies, *, include_news, bars_through=Non
 
 
 async def _assess_entry_rules(
-    app, candidate, portfolio, strategies, count, *, agent_entry=False, prepared=None,
+    app, candidate, portfolio, strategies, count, *, agent_entry=False, prepared=None, config=None,
 ):
     """One read-only gate shared by overview recommendations and simulated buys."""
     observation = candidate.observation
     simulated = prepared
     if simulated is None:
-        simulated = await _entry_inputs(candidate, strategies, include_news=not agent_entry)
+        simulated = await _entry_inputs(
+            candidate, strategies, include_news=not agent_entry,
+            grouped=config is not None and config.factor_policy == "groups",
+        )
     decision = evaluate_simulated_entry(
         simulated,
         available_cash=portfolio.cash_balance,
@@ -835,7 +890,8 @@ async def _assess_entry_rules(
         max_positions=portfolio.max_positions,
         max_position_percent=_max_position_percent(strategies),
         lot_size=minimum_trade_unit(observation.instrument),
-        minimum_score=Decimal("0") if agent_entry else Decimal("65"),
+        minimum_score=(config.entry_threshold if config and not config.use_llm
+                       else Decimal("0") if agent_entry else Decimal("65")),
     )
     blockers = await _discipline_entry_blockers(app, candidate, portfolio.discipline_ids)
     if not _quote_is_current(observation):
@@ -886,7 +942,7 @@ async def best_entry_candidates(app: FastAPI, market: Market, *, refresh: bool =
                 return None, {"symbol": symbol, "reasons": [row.blocked]}
             try:
                 simulated, decision = await _assess_entry_rules(
-                    app, candidate, portfolio, strategies, len(positions), prepared=row.simulated
+                    app, candidate, portfolio, strategies, len(positions), prepared=row.simulated, config=config
                 )
             except Exception:
                 return None, {"symbol": symbol, "reasons": ["本次数据复核未完成，请稍后刷新。"]}
@@ -913,7 +969,10 @@ async def best_entry_candidates(app: FastAPI, market: Market, *, refresh: bool =
         "candidates": [item for item, _ in results if item is not None][:3],
         "excluded": [item for _, item in results if item is not None],
         "universe_size": screen.universe_size,
-        "coverage": screen.coverage + " 预览基础分门槛 65，不调用买入研究模型。",
+        "coverage": screen.coverage + (
+            f" 预览基础分门槛 {config.entry_threshold if not config.use_llm else 65}，"
+            "不调用买入研究模型。"
+        ),
         "account_basis": (
             "使用该市场模拟账户的现金、持仓上限、所选策略及个人纪律；各候选独立评估。"
             if account_exists

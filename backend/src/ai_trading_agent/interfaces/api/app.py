@@ -93,6 +93,7 @@ from ai_trading_agent.interfaces.facade.watchlist_analysis import (
 from ai_trading_agent.interfaces.model.agent import AgentSettings
 from ai_trading_agent.interfaces.model.http import (
     DEFAULT_NEWS_SOURCES,
+    AiSimulationCreateInput,
     AiSimulationOverviewResponse,
     AiSimulationRunInput,
     AiSimulationRunResponse,
@@ -569,13 +570,28 @@ def create_app(
     @app.get("/api/v1/ai-simulation/accounts/{portfolio_id}/agent-settings", tags=["ai-simulation"])
     async def get_agent_settings(portfolio_id: UUID):
         await require_agent_account(portfolio_id)
-        from ai_trading_agent.interfaces.facade.research_agents import settings
+        from ai_trading_agent.interfaces.facade.research_agents import model_health, settings
         generation, config = await settings(app, portfolio_id)
-        return {"generation": generation, "settings": config.model_dump(mode="json")}
+        return {"generation": generation, "settings": config.model_dump(mode="json"),
+                "model_health": model_health(app) if config.use_llm else None}
 
     @app.put("/api/v1/ai-simulation/accounts/{portfolio_id}/agent-settings", tags=["ai-simulation"])
-    async def put_agent_settings(portfolio_id: UUID, config: AgentSettings):
+    async def put_agent_settings(
+        portfolio_id: UUID, config: AgentSettings, expected_generation: int | None = None
+    ):
+        from ai_trading_agent.interfaces.facade.research_agents import repository
+
         account = await require_agent_account(portfolio_id)
+        repo = repository(app)
+        # An older client saving unrelated settings must not turn an account's model back on.
+        missing = {"use_llm", "etf_scope", "factor_policy"} - config.model_fields_set
+        if missing:
+            version, stored = await repo.config(portfolio_id)
+            if expected_generation is None:
+                expected_generation = version
+            config = AgentSettings.model_validate({
+                **config.model_dump(), **{key: stored[key] for key in missing if key in stored}
+            })
         if config.stock_scope == "custom":
             try:
                 symbols = tuple(dict.fromkeys(
@@ -584,8 +600,11 @@ def create_app(
                 config = config.model_copy(update={"stock_symbols": symbols})
             except ValueError as exc:
                 raise HTTPException(422, detail=str(exc)) from exc
-        from ai_trading_agent.interfaces.facade.research_agents import repository
-        generation = await repository(app).save_config(portfolio_id, config.model_dump(mode="json"))
+        generation = await repo.save_config(
+            portfolio_id, config.model_dump(mode="json"), expected_generation=expected_generation
+        )
+        if generation is None:
+            raise HTTPException(409, detail="账户决策设置已变更，请重新打开账户设置后再保存。")
         return {"generation": generation, "settings": config.model_dump(mode="json")}
 
     @app.get("/api/v1/ai-simulation/accounts/{portfolio_id}/agent-audits", tags=["ai-simulation"])
@@ -611,14 +630,15 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(error)) from error
 
     @app.post("/api/v1/ai-simulation/accounts", status_code=201, tags=["ai-simulation"])
-    async def create_simulation_account_endpoint(payload: AiSimulationRunInput):
+    async def create_simulation_account_endpoint(payload: AiSimulationCreateInput):
         try:
             if payload.portfolio_id is not None:
                 raise ValueError("新建账户不能指定已有账户 ID")
             account = await create_simulation_account(app, AiSimulationRunRequest(
                 account_type=payload.account_type,
                 market=payload.market, initial_capital=payload.initial_capital,
-                max_positions=payload.max_positions, discipline_ids=None if payload.discipline_ids is None else tuple(payload.discipline_ids), strategy_ids=tuple(payload.strategy_ids)))
+                max_positions=payload.max_positions, discipline_ids=None if payload.discipline_ids is None else tuple(payload.discipline_ids), strategy_ids=tuple(payload.strategy_ids)),
+                initial_settings=AgentSettings(use_llm=payload.use_llm, etf_scope=payload.etf_scope))
             return {"portfolio_id": str(account.portfolio_id), "market": account.market,
                     "account_type": account.account_type,
                     "initial_capital": str(account.initial_capital), "currency": account.currency}
