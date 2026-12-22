@@ -1,7 +1,8 @@
-import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
+import { AiSimulationAccounts } from "./trading/Accounts";
+import { marketLabels, errorText, formatPercentValue, displayText, formatPortfolioMoney, formatPortfolioChange, formatPositionNumber, profitTone } from "./display";
+import { FormEvent, ReactNode, useEffect, useState } from "react";
 import { BestEntryPanel } from "./BestEntryPanel";
 import { LLMUsagePanel } from "./LLMUsagePanel";
-import { AgentSettingsPanel } from "./AgentSettingsPanel";
 import {
   createDiscipline, createStrategy, Discipline, DisciplineInput, fetchDisciplines,
   fetchFactors, fetchNews, fetchQuote, fetchResearch, fetchStrategies, Factor, Market, NewsItem,
@@ -9,8 +10,6 @@ import {
   updateStrategy, fetchTechnicalStudy, TechnicalStudy, TechnicalTimeframe, WatchlistInput, WatchlistItem,
   createWatchlistItem, deleteWatchlistItem, fetchWatchlist, PaperPositionInput, PaperPosition,
   createPaperPosition, deletePaperPosition, fetchPaperPositions, fetchPaperPortfolioOverview, PaperPortfolioOverview, PaperPositionValuation,
-  AiSimulationAccount, fetchAiSimulationAccounts, createAiSimulationAccount, deleteAiSimulationAccount,
-  AiSimulationOverview, AiSimulationRun, AiSimulationRunInput, fetchAiSimulationOverview, fetchAiSimulationRuns, runAiSimulation, updateAiSimulationSettings,
   fetchWatchlistAnalyses, fetchWatchlistAnalysis, refreshWatchlistAnalysis, WatchlistAnalysis, Quote,
   fetchWatchlistDeepDive, WatchlistFinancialDetail, fetchPostMarketBrief, PostMarketBrief, resolveInstrument,
   askMarketQuestion, MarketQuestionAnswer, ClosingPlan, ClosingPlanItem, fetchClosingPlan, refreshClosingPlan
@@ -18,121 +17,14 @@ import {
 
 import { Workspace, useWorkspacePage } from "./Workspace";
 
-const marketLabels: Record<Market, string> = {
-  a_share: "A 股",
-  hong_kong: "港股",
-  united_states: "美股",
-  fund: "场外基金"
-};
-
 const instrumentTypeLabels: Record<Exclude<InstrumentType, "option">, string> = {
   equity: "股票",
   etf: "ETF（场内）",
   fund: "公募基金（场外）"
 };
 
-const uiValueLabels: Record<string, string> = {
-  a_share: "A 股",
-  hong_kong: "港股",
-  united_states: "美股",
-  equity: "股票",
-  etf: "场内 ETF",
-  fund: "场外基金",
-  stock: "股票",
-  bond: "债券",
-  cash: "现金",
-  other: "其他资产",
-  partial: "部分数据可用",
-  completed: "已完成",
-  failed: "失败",
-  pending: "等待中",
-  neutral: "中性",
-  bullish: "偏强",
-  bearish: "偏弱",
-  positive: "积极",
-  negative: "消极",
-  active: "启用",
-  paused: "暂停",
-  archived: "归档",
-  draft: "草稿",
-  hithink_finance_fund: "同花顺基金数据",
-  hithink_finance_index: "同花顺指数数据",
-  hithink_finance: "同花顺金融数据",
-  "hithink_finance:cached": "同花顺金融数据（本地缓存）",
-  "tushare:cached": "Tushare Pro（本地缓存）",
-  tencent_public: "腾讯公开行情",
-  tushare: "Tushare Pro",
-  futu: "富途 OpenD",
-  akshare: "AKShare",
-  momentum_20d: "20 日动量",
-  volatility_20d: "20 日波动率",
-  short_reversal_5d: "5 日短期反转",
-  rsi_14: "14 日 RSI",
-  moving_average_trend: "均线趋势",
-  relative_volume_20d: "相对成交量",
-  earnings_yield: "盈利收益率",
-  book_to_price: "账面市值比",
-  return_on_equity: "净资产收益率",
-  news_sentiment: "新闻情绪"
-};
-
-const uiValuePattern = new RegExp(
-  Object.keys(uiValueLabels)
-    .sort((left, right) => right.length - left.length)
-    .map((value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("|"),
-  "g"
-);
-
-function displayText(value: string) {
-  return value.replace(uiValuePattern, (matched) => uiValueLabels[matched] ?? matched);
-}
-
 const fundResearchMarkets: readonly Market[] = ["a_share", "fund"];
 const fundResearchInstrumentTypes: readonly Exclude<InstrumentType, "option">[] = ["etf", "fund"];
-
-type AiSimulationMarket = Exclude<Market, "fund">;
-type AiSimulationWorkspaceData = { overview: AiSimulationOverview | null; runs: AiSimulationRun[]; runHistoryError: string | null; loadedAt: number; };
-
-const aiSimulationCache = new Map<string, AiSimulationWorkspaceData>();
-const aiSimulationRequests = new Map<string, Promise<AiSimulationWorkspaceData>>();
-const aiSimulationCacheTtlMs = 30_000;
-
-function isMissingAiSimulationAccount(error: unknown) {
-  return error instanceof Error && error.message.includes("尚未创建该市场的 AI 模拟组合");
-}
-
-async function loadAiSimulationWorkspaceData(market: AiSimulationMarket, accountId: string) {
-  const cached = aiSimulationCache.get(accountId);
-  if (cached && Date.now() - cached.loadedAt < aiSimulationCacheTtlMs) return cached;
-  const pending = aiSimulationRequests.get(accountId);
-  if (pending) return pending;
-  const request = (async () => {
-    const [overviewResult, runsResult] = await Promise.allSettled([
-      fetchAiSimulationOverview(market, false, accountId),
-      fetchAiSimulationRuns(market, accountId)
-    ]);
-    if (overviewResult.status === "rejected" && !isMissingAiSimulationAccount(overviewResult.reason)) throw overviewResult.reason;
-    const data: AiSimulationWorkspaceData = {
-      overview: overviewResult.status === "fulfilled" ? overviewResult.value : null,
-      runs: runsResult.status === "fulfilled" ? runsResult.value : [],
-      runHistoryError: runsResult.status === "rejected" ? errorText(runsResult.reason, "运行历史读取失败") : null,
-      loadedAt: Date.now()
-    };
-    aiSimulationCache.set(accountId, data);
-    return data;
-  })();
-  aiSimulationRequests.set(accountId, request);
-  try { return await request; } finally { aiSimulationRequests.delete(accountId); }
-}
-
-function invalidateAiSimulationWorkspaceData(accountId: string) {
-  aiSimulationCache.delete(accountId);
-}
-
-function errorText(error: unknown, fallback: string) {
-  return error instanceof Error ? error.message : fallback;
-}
 
 const defaultStrategy: StrategyInput = {
   name: "我的研究策略", thesis: "关注高质量、估值合理且有正向新闻催化的标的。",
@@ -665,169 +557,6 @@ function ManualPaperPortfolioWorkspace() {
   return <section className="paper-portfolio-workspace"><section className="portfolio-layout"><section className="panel"><h2>录入模拟持仓</h2><p>选择标的后填写持有股数与平均成本；成本金额会由“股数 × 平均成本”自动计算，不会产生真实委托。</p>{message && <div className="success">{message}</div>}<form onSubmit={save}><TickerFields symbol={form.symbol} market={form.market} instrumentType={form.instrument_type} setSymbol={(symbol) => setForm({ ...form, symbol })} setMarket={(market) => setForm({ ...form, market })} /><InstrumentTypeField value={form.instrument_type} setValue={(instrument_type) => setForm({ ...form, instrument_type })} /><div className="form-row"><label>持有股数<input type="number" min="0.000001" step="any" value={form.quantity} onChange={(event) => setForm({ ...form, quantity: event.target.value })} /></label><label>平均成本<input type="number" min="0.000001" step="any" value={form.average_cost} onChange={(event) => setForm({ ...form, average_cost: event.target.value })} /></label></div><p className="position-cost-preview">成本金额：<strong>{enteredCostAmount ?? "请填写有效的持有股数和平均成本"}</strong></p><label>备注<textarea value={form.notes} onChange={(event) => setForm({ ...form, notes: event.target.value })} /></label><button className="primary">保存模拟持仓</button></form></section><section className="panel"><div className="panel-head"><div><h2>模拟组合概览</h2><p>{positions.length} 个手动录入持仓；不含佣金、税费、分红、现金余额或汇率换算。</p></div><button className="primary" onClick={() => void refreshOverview()} disabled={refreshing}>{refreshing ? "正在更新…" : "刷新组合估值"}</button></div><button className="secondary" onClick={() => void refreshOverview(true)} disabled={refreshing}>刷新收盘价</button><PortfolioSummary overview={overview} /></section></section><section className="panel paper-position-panel"><div className="panel-head"><div><p className="eyebrow">PAPER POSITIONS</p><h2>模拟持仓明细</h2><p>当日盈亏采用上一收盘价；本月持仓盈亏按当前数量与月初前一交易日收盘价估算。</p></div>{overview && <small className="brief-time">更新于 {new Date(overview.observed_at).toLocaleString()}</small>}</div>{overview?.notices.map((notice) => <div className="notice" key={notice}>{notice}</div>)}<div className="position-list">{positions.map((item) => { const valuation = overview?.valuations.find((entry) => entry.position_id === item.position_id); return <article className="position-item" key={item.position_id}><div><strong>{item.display_name || item.symbol}</strong><p>{item.symbol} · {currencyForPosition(item, valuation)}</p><PositionHoldingMetrics position={item} valuation={valuation} />{valuation ? <><small>现价 {valuation.last_price} {valuation.currency} · 市值 {formatPortfolioMoney(valuation.market_value, valuation.currency)}</small><div className="position-performance"><span className={profitTone(valuation.daily_pnl)}>当日 {formatPortfolioChange(valuation.daily_pnl, valuation.currency, valuation.daily_pnl_percent)}</span><span className={profitTone(valuation.month_to_date_pnl)}>本月 {formatPortfolioChange(valuation.month_to_date_pnl, valuation.currency, valuation.month_to_date_pnl_percent)}</span></div></> : <small>正在读取行情或该持仓暂不能估值</small>}</div><button className="secondary" onClick={() => void remove(item.position_id)}>删除</button></article>; })}</div></section></section>;
 }
 
-function normalizeEditableMoney(value: string) {
-  const normalized = value.replace(/(\.\d*?[1-9])0+$|\.0+$/, "$1");
-  return normalized || "0";
-}
-
-function AiSimulationAccountSettings({ market, initialCapital, maxPositions, disciplineIds, setDisciplineIds, strategyIds, strategies, setMarket, setInitialCapital, setMaxPositions, setStrategyIds, onOpenDisciplines }: { market: AiSimulationMarket; initialCapital: string; maxPositions: number; disciplineIds: string[]; setDisciplineIds: (ids: string[]) => void; strategyIds: string[]; strategies: Strategy[]; setMarket: (value: AiSimulationMarket) => void; setInitialCapital: (value: string) => void; setMaxPositions: (value: number) => void; setStrategyIds: (value: string[]) => void; onOpenDisciplines: () => void; }) {
-  const [rules, setRules] = useState<Discipline[]>([]);
-  const [ruleError, setRuleError] = useState<string | null>(null);
-  useEffect(() => { let active = true; void fetchDisciplines().then(items => { if (active) setRules(items); }).catch(() => { if (active) setRuleError("纪律列表读取失败；已有选择保留，请稍后重试。"); }); return () => { active = false; }; }, []);
-  const availableStrategies = strategies.filter((item) => item.status === "active" && item.markets.includes(market));
-  function toggleStrategy(strategyId: string) { setStrategyIds(strategyIds.includes(strategyId) ? strategyIds.filter((item) => item !== strategyId) : [...strategyIds, strategyId]); }
-  return <div className="ai-simulation-controls"><label>市场<select disabled title="账户市场创建后不可更改，请新建其他市场账户" value={market} onChange={(event) => setMarket(event.target.value as AiSimulationMarket)}><option value="a_share">A 股</option><option value="hong_kong">港股</option><option value="united_states">美股</option></select></label><label>初始本金<input type="number" min="1" step="1" value={initialCapital} onChange={(event) => setInitialCapital(event.target.value)} /></label><label>最多持仓<select value={maxPositions} onChange={(event) => setMaxPositions(Number(event.target.value))}>{[1, 2, 3, 4, 5].map((value) => <option value={value} key={value}>{value} 只</option>)}</select></label><fieldset className="ai-strategy-selector"><legend>联合注入策略</legend>{availableStrategies.length ? availableStrategies.map((strategy) => <label className="check" key={strategy.strategy_id}><input type="checkbox" checked={strategyIds.includes(strategy.strategy_id)} onChange={() => toggleStrategy(strategy.strategy_id)} />{strategy.name}（上限 {strategy.max_position_pct}%）</label>) : <small>当前市场暂无已启用策略，将使用内置风险预算。</small>}<small>仅参考全部勾选策略；仓位上限取其中最严格的值。</small></fieldset><fieldset className="ai-discipline-control"><legend>本账户个人纪律（可选）</legend>{ruleError && <small>{ruleError}</small>}{rules.filter(rule => rule.market === market).map(rule => <label className="check" key={rule.discipline_id}><input type="checkbox" checked={disciplineIds.includes(rule.discipline_id)} disabled={rule.status !== "active" && !disciplineIds.includes(rule.discipline_id)} onChange={() => setDisciplineIds(disciplineIds.includes(rule.discipline_id) ? disciplineIds.filter(id => id !== rule.discipline_id) : [...disciplineIds, rule.discipline_id])} />{rule.name} · {rule.symbol}{rule.status !== "active" ? "（未启用，请取消选择）" : ""}</label>)}{disciplineIds.filter(id => !rules.some(rule => rule.discipline_id === id)).map(id => <label className="check" key={id}><input type="checkbox" checked onChange={() => setDisciplineIds(disciplineIds.filter(item => item !== id))} />已选纪律 {id.slice(0, 8)}（暂未加载或已删除，可取消）</label>)}<small>仅本账户勾选的纪律参与买入和卖出判断；不勾选则按因子、策略与风险预算运行。纪律模板可共用，修改模板会影响选择它的账户；不同规则请新建不同模板。</small><button type="button" className="secondary" onClick={onOpenDisciplines}>新建 / 编辑个人纪律</button></fieldset></div>;
-}
-
-function AiSimulationAccounts({ strategies, onOpenDisciplines }: { strategies: Strategy[]; onOpenDisciplines: () => void }) {
-  const [accounts, setAccounts] = useState<AiSimulationAccount[]>([]);
-  const [accountType, setAccountType] = useState<"equity" | "etf">("equity");
-  const [selected, setSelected] = useState("");
-  const [creating, setCreating] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [market, setMarket] = useState<AiSimulationMarket>("a_share");
-  const [capital, setCapital] = useState("100000");
-  async function reload() {
-    setLoading(true); setError(null);
-    try { const items = await fetchAiSimulationAccounts(); setAccounts(items); setSelected(current => items.some(a => a.portfolio_id === current) ? current : items[0]?.portfolio_id ?? ""); }
-    catch (e) { setError(errorText(e, "账户列表读取失败")); }
-    finally { setLoading(false); }
-  }
-  useEffect(() => { void reload(); }, []);
-  async function create(event: FormEvent) {
-    event.preventDefault(); if (busy) return; setBusy(true); setError(null);
-    try { const item = await createAiSimulationAccount({ market: accountType === 'etf' ? 'a_share' : market, account_type: accountType, initial_capital: capital, max_positions: 3, strategy_ids: [], discipline_ids: [] }); setAccounts(items => [...items, item]); setSelected(item.portfolio_id); setCreating(false); }
-    catch (e) { setError(errorText(e, "创建账户失败")); }
-    finally { setBusy(false); }
-  }
-  const account = accounts.find(a => a.portfolio_id === selected);
-  async function removeAccount() {
-    if (!account || busy) return;
-    const id = account.portfolio_id;
-    if (!window.confirm(`确认删除${marketLabels[account.market]}账户 · ${id.slice(0, 8)}？\n该账户将归档并停止定时复核，持仓与交易历史保留但不再展示，不会卖出持仓或影响其他账户。`)) return;
-    setBusy(true); setError(null);
-    try {
-      await deleteAiSimulationAccount(id);
-      const remaining = accounts.filter(item => item.portfolio_id !== id);
-      setAccounts(remaining); setSelected(remaining[0]?.portfolio_id ?? "");
-    } catch (e) { setError(errorText(e, "删除账户失败")); }
-    finally { setBusy(false); }
-  }
-  return <section><section className="panel"><div className="panel-head"><h2>我的模拟账户</h2><div className="ai-account-actions"><button className="secondary" disabled={loading || busy} onClick={() => void reload()}>刷新账户</button><button className="primary" disabled={busy} onClick={() => setCreating(true)}>新建账户</button><button className="secondary" disabled={!account || busy || loading} onClick={() => void removeAccount()}>删除账户</button></div></div><label>切换账户<select value={selected} disabled={busy || loading} onChange={e => setSelected(e.target.value)}><option value="" disabled>{loading ? "正在读取…" : "请选择账户"}</option>{accounts.map((a, index) => <option key={a.portfolio_id} value={a.portfolio_id}>{a.account_type === "etf" ? "模拟 ETF " : marketLabels[a.market]}账户 {index + 1} · {a.portfolio_id.slice(0, 8)}</option>)}</select></label><p>账户的本金、策略、持仓与运行历史独立保存。启用的账户均按所属市场交易时段定时复核；切换页面不会暂停其他账户。策略与个人纪律按账户独立选择，行情、资讯和定时复核机制共享。</p>{error && <div className="notice">{error}</div>}{creating && <form onSubmit={create}><div className="form-row"><label>账户类型<select value={accountType} onChange={e => { setAccountType(e.target.value as "equity" | "etf"); if (e.target.value === "etf") setMarket("a_share"); }}><option value="equity">模拟股票账户</option><option value="etf">模拟 ETF 账户</option></select></label><label>市场<select disabled={accountType === "etf"} value={market} onChange={e => setMarket(e.target.value as AiSimulationMarket)}>{(["a_share", "hong_kong", "united_states"] as const).map(m => <option key={m} value={m}>{marketLabels[m]}</option>)}</select></label><label>初始本金<input required type="number" min="1" step="0.01" value={capital} onChange={e => setCapital(e.target.value)} /></label></div><p>只创建账户，不立即买卖；创建后可设置策略、个人纪律与持仓上限。ETF 账户仅筛选自选跟踪中的境内场内 ETF，不投资股票或场外基金，按 A 股交易时段定时复核。</p><button className="primary" disabled={busy}>{busy ? "正在创建…" : "创建模拟账户"}</button><button type="button" className="secondary" disabled={busy} onClick={() => setCreating(false)}>取消</button></form>}</section>{account && <AiSimulationWorkspace key={account.portfolio_id} account={account} strategies={strategies} onOpenDisciplines={onOpenDisciplines} />}</section>;
-}
-
-function AiSimulationWorkspace({ strategies, onOpenDisciplines, account }: { strategies: Strategy[]; onOpenDisciplines: () => void; account: AiSimulationAccount }) {
-  const [market, setMarket] = useState<AiSimulationMarket>(account.market);
-  const accountId = account.portfolio_id;
-  const [initialCapital, setInitialCapital] = useState("100000");
-  const [maxPositions, setMaxPositions] = useState(3);
-  const [strategyIds, setStrategyIds] = useState<string[]>([]);
-  const [disciplineIds, setDisciplineIds] = useState<string[]>([]);
-  const [overview, setOverview] = useState<AiSimulationOverview | null>(null);
-  const [runHistory, setRunHistory] = useState<AiSimulationRun[]>([]);
-  const [runHistoryError, setRunHistoryError] = useState<string | null>(null);
-  const [accountLoading, setAccountLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [loadVersion, setLoadVersion] = useState(0);
-  const [view, setView] = useState<"account" | "settings">("account");
-  const [message, setMessage] = useState<string | null>(null);
-  const [running, setRunning] = useState(false);
-  const [savingSettings, setSavingSettings] = useState(false);
-  const [refreshingPrices, setRefreshingPrices] = useState(false);
-  const closingView = useRef(false);
-  const priceRequest = useRef(0);
-  async function refreshPrices(closeOnly: boolean) {
-    if (refreshingPrices) return;
-    const requestId = ++priceRequest.current;
-    const previousMode = closingView.current;
-    closingView.current = true;
-    setRefreshingPrices(true); setMessage(null);
-    try {
-      const result = await fetchAiSimulationOverview(market, closeOnly, accountId);
-      if (requestId !== priceRequest.current) return;
-      setOverview(result);
-      closingView.current = closeOnly;
-      invalidateAiSimulationWorkspaceData(accountId);
-      setMessage(closeOnly ? "已刷新最近可用收盘价，盈亏截至提示中的交易日；未执行模拟交易。" : "已刷新最新行情；未执行模拟交易。");
-    } catch (error) {
-      if (requestId !== priceRequest.current) return;
-      closingView.current = previousMode;
-      setMessage(errorText(error, "价格刷新失败，保留之前的估值。"));
-    } finally { if (requestId === priceRequest.current) setRefreshingPrices(false); }
-  }
-  const payload = (): AiSimulationRunInput => ({ portfolio_id: accountId, market, initial_capital: initialCapital, max_positions: maxPositions, strategy_ids: strategyIds, discipline_ids: disciplineIds });
-  const applyOverview = (result: AiSimulationOverview) => { setOverview(result); setInitialCapital(normalizeEditableMoney(result.initial_capital)); setMaxPositions(result.max_positions); setStrategyIds(result.strategy_ids); setDisciplineIds(result.discipline_ids); };
-  async function loadRunHistory() { try { const runs = await fetchAiSimulationRuns(market, accountId); setRunHistory(runs); setOverview(current => current ? { ...current, decision_reports: runs[0]?.decision_reports ?? [] } : current); setRunHistoryError(null); return runs; } catch (error) { setRunHistoryError(errorText(error, "运行历史读取失败")); return runHistory; } }
-  async function refreshScheduledWorkspace() { if (closingView.current) {
-    await loadRunHistory();
-    const version = priceRequest.current;
-    try {
-      const result = await fetchAiSimulationOverview(market, true, accountId);
-      if (closingView.current && version === priceRequest.current) { setOverview(result); invalidateAiSimulationWorkspaceData(accountId); }
-    } catch (error) { setRunHistoryError(errorText(error, "最新持仓保护价同步失败，保留上次结果")); }
-    return;
-  } invalidateAiSimulationWorkspaceData(accountId); try { const data = await loadAiSimulationWorkspaceData(market, accountId); if (closingView.current) return; if (data.overview) applyOverview(data.overview); setRunHistory(data.runs); setRunHistoryError(data.runHistoryError); } catch (error) { setRunHistoryError(errorText(error, "运行历史读取失败")); } }
-  useEffect(() => { let active = true; priceRequest.current++; closingView.current = false; setRefreshingPrices(false); setAccountLoading(true); setLoadError(null); setOverview(null); setRunHistory([]); setRunHistoryError(null); setMessage(null); setView("account"); void loadAiSimulationWorkspaceData(market, accountId).then((data) => { if (!active) return; if (data.overview) applyOverview(data.overview); setRunHistory(data.runs); setRunHistoryError(data.runHistoryError); }).catch((error) => { if (active) setLoadError(errorText(error, "AI 模拟账户读取失败")); }).finally(() => { if (active) setAccountLoading(false); }); return () => { active = false; priceRequest.current++; }; }, [market, loadVersion]);
-  useEffect(() => { const timer = window.setInterval(() => { void refreshScheduledWorkspace(); }, 60_000); return () => window.clearInterval(timer); }, [market]);
-  async function run() { setRunning(true); setMessage(null); try { const result = await runAiSimulation(payload()); closingView.current = false; applyOverview(result); const runs = await loadRunHistory(); aiSimulationCache.set(accountId, { overview: result, runs, runHistoryError: null, loadedAt: Date.now() }); setMessage(result.positions.length ? "AI 已完成本轮模拟筛选与风险预算分配。当前账户设置已同步。" : "当前账户设置已同步；本轮没有候选满足全部模拟建仓条件，未创建交易。"); } catch (error) { setMessage(errorText(error, "AI 模拟选股失败")); } finally { setRunning(false); } }
-  async function saveSettings() { setSavingSettings(true); setMessage(null); try { const result = await updateAiSimulationSettings(payload()); closingView.current = false; applyOverview(result); aiSimulationCache.set(accountId, { overview: result, runs: runHistory, runHistoryError, loadedAt: Date.now() }); setView("account"); setMessage("AI 模拟账户设置已同步；既有持仓和运行记录已保留，未执行新的模拟买入。"); } catch (error) { setMessage(errorText(error, "AI 模拟账户更新失败")); } finally { setSavingSettings(false); } }
-  function changeMarket(nextMarket: AiSimulationMarket) { setStrategyIds((current) => current.filter((strategyId) => strategies.some((item) => item.strategy_id === strategyId && item.status === "active" && item.markets.includes(nextMarket)))); setMarket(nextMarket); }
-  const settings = <><AiSimulationAccountSettings market={market} initialCapital={initialCapital} maxPositions={maxPositions} disciplineIds={disciplineIds} setDisciplineIds={setDisciplineIds} strategyIds={strategyIds} strategies={strategies} setMarket={changeMarket} setInitialCapital={setInitialCapital} setMaxPositions={setMaxPositions} setStrategyIds={setStrategyIds} onOpenDisciplines={onOpenDisciplines} /><AgentSettingsPanel key={accountId} accountId={accountId} isStock={account.account_type === "equity"} /></>;
-  if (accountLoading) return <section className="panel ai-simulation-empty"><h3>正在载入 AI 模拟账户</h3><p>正在读取已保存的账户、持仓估值与最近运行记录；账户页会在数据返回后自动显示。</p></section>;
-  if (loadError) return <section className="panel ai-simulation-empty"><h3>AI 模拟账户暂时不可用</h3><p>{loadError}</p><button className="secondary" onClick={() => { invalidateAiSimulationWorkspaceData(accountId); setLoadVersion((version) => version + 1); }}>重新读取</button></section>;
-  if (overview === null) return <section className="panel"><div className="panel-head"><div><p className="eyebrow">可审计的 AI 模拟交易</p><h2>创建 AI 模拟账户</h2><p>设置账户后执行首轮模拟筛选。账户建立后，这些参数会迁移至账户设置，不会持续占用主页面。</p></div></div>{settings}<div className="ai-simulation-actions"><button className="primary" onClick={() => void run()} disabled={running}>{running ? "AI 正在筛选与估值…" : "创建账户并执行首轮模拟"}</button><small>仅创建模拟记录，不会连接券商或产生真实委托。</small></div>{message && <p className="ai-simulation-message">{message}</p>}</section>;
-  if (view === "settings") return <section className="panel"><div className="panel-head"><div><p className="eyebrow">AI 模拟账户设置</p><h2>AI 模拟账户设置</h2><p>修改本金、持仓上限或注入策略不会执行新交易；已有持仓和运行记录会保留。</p></div><button className="secondary" onClick={() => setView("account")}>返回账户</button></div>{settings}<div className="ai-simulation-actions"><button className="primary" onClick={() => void saveSettings()} disabled={savingSettings}>{savingSettings ? "正在同步账户…" : "保存账户设置"}</button></div>{message && <p className="ai-simulation-message">{message}</p>}</section>;
-  return <section className="ai-simulation-workspace"><section className="panel"><div className="panel-head"><div><h3>持仓价格刷新</h3><p>刷新只重新估值，不执行交易。收盘模式按各交易所最近已结束且有数据的交易日计算；具体日期见持仓提示。</p></div><div className="ai-account-actions"><button className="primary" disabled={refreshingPrices || running} onClick={() => void refreshPrices(true)}>{refreshingPrices ? "正在刷新…" : "刷新收盘价"}</button><button className="secondary" disabled={refreshingPrices || running} onClick={() => void refreshPrices(false)}>刷新最新行情</button></div></div></section><AiSimulationOverviewView overview={overview} onOpenSettings={() => setView("settings")} onRun={() => void run()} running={running || refreshingPrices} />{message && <p className="ai-simulation-message">{message}</p>}<AiSimulationRunHistory runs={runHistory} currency={overview.currency} error={runHistoryError} onRefresh={() => void refreshScheduledWorkspace()} /></section>;
-}
-
-function AiSimulationRunHistory({ runs, currency, error, onRefresh }: { runs: AiSimulationRun[]; currency: string; error: string | null; onRefresh: () => void }) {
-  if (!runs.length) return <section className="panel ai-simulation-empty"><div className="panel-head"><div><h3>尚无 AI 运行历史</h3><p>手动运行或定时任务完成后，候选决策、数据缺口与账户权益会保存在这里。</p></div><button className="secondary" onClick={onRefresh}>刷新记录</button></div>{error && <div className="notice">运行历史暂时无法读取：{error}</div>}</section>;
-  return <section className="panel ai-decision-panel"><div className="panel-head"><div><p className="eyebrow">每日模拟记录</p><h2>AI 模拟运行历史</h2><p className="muted">保留最近 14 次运行；页面会每分钟同步一次，定时运行仅针对已建立的模拟账户，不发送真实订单。</p></div><button className="secondary" onClick={onRefresh}>刷新记录</button></div>{error && <div className="notice">运行历史暂时无法读取：{error}</div>}<div className="ai-decision-list">{runs.map((run) => <article key={run.run_id}><div><strong>{run.trigger === "scheduled" ? "定时复核" : "手动运行"} · {displayText(run.status)}</strong><small>{new Date(run.completed_at).toLocaleString()} · 持仓 {run.position_count} · {run.total_equity === null ? "权益未计算" : `总权益 ${formatPortfolioMoney(run.total_equity, currency)}`}</small></div>{run.status === "failed" ? <><p>{run.error_message}</p>{run.notices.length > 0 && <details><summary>查看诊断详情</summary>{run.notices.map((notice, index) => <p key={index}>{notice}</p>)}</details>}</> : <><p>建仓 {run.decision_reports.filter((item) => item.decision === "buy").length} 个；跳过 {run.decision_reports.filter((item) => item.decision === "skip").length} 个。</p>{run.notices.filter((item) => item.includes("数据缺口") || item.startsWith("选股范围") || item.includes("本轮仅复核持仓")).map((notice) => <small key={notice}>{notice}</small>)}</>}</article>)}</div></section>;
-}
-
-function AiSimulationOverviewView({ overview, onOpenSettings, onRun, running }: { overview: AiSimulationOverview; onOpenSettings: () => void; onRun: () => void; running: boolean }) {
-  const currency = overview.currency;
-  return <section className="ai-simulation-results"><section className="panel"><div className="panel-head"><div><h2>AI 模拟账户</h2><p>已运行的模拟组合；现金余额与持仓市值共同构成总权益。</p></div><div className="ai-account-actions"><small className="brief-time">更新于 {new Date(overview.observed_at).toLocaleString()}</small><button className="secondary" onClick={onOpenSettings}>账户设置</button><button className="primary" onClick={onRun} disabled={running}>{running ? "AI 正在筛选与估值…" : "执行一轮 AI 模拟"}</button></div></div><div className="portfolio-metrics ai-portfolio-metrics"><PortfolioMetric label="初始本金" value={formatPortfolioMoney(overview.initial_capital, currency)} /><PortfolioMetric label="可用现金" value={formatPortfolioMoney(overview.cash_balance, currency)} /><PortfolioMetric label="持仓成本" value={formatPortfolioMoney(overview.invested_cost, currency)} /><PortfolioMetric label="总市值" value={formatPortfolioMoney(overview.market_value, currency)} /><PortfolioMetric label="账户总权益" value={formatPortfolioMoney(overview.total_equity, currency)} /><PortfolioMetric label="累计收益" value={formatPortfolioMoney(overview.cumulative_pnl, currency, true)} detail={formatPercentValue(overview.cumulative_return_percent ?? null)} note="收益率 = 累计收益 ÷ 初始本金" tone={profitTone(overview.cumulative_pnl)} /><PortfolioMetric label="当日盈亏" value={formatPortfolioMoney(overview.daily_pnl, currency, true)} tone={profitTone(overview.daily_pnl)} /><PortfolioMetric label="本月持仓盈亏" value={formatPortfolioMoney(overview.month_to_date_pnl, currency, true)} tone={profitTone(overview.month_to_date_pnl)} /></div></section>{overview.decision_reports.length > 0 && <AiSimulationDecisionReports reports={overview.decision_reports} />}<section className="panel paper-position-panel"><div className="panel-head"><div><h2>AI 模拟持仓</h2><p>每笔建仓均保留候选评分、实际参与判断的因子和原因，便于复核。</p></div><small>{overview.positions.length}/{overview.max_positions} 个持仓槽位</small></div>{overview.notices.map((notice) => <div className="notice" key={notice}>{notice}</div>)}{overview.positions.length ? <div className="ai-simulation-position-list">{overview.positions.map((position) => <article className="ai-simulation-position" key={position.position_id}><div className="ai-position-head"><div><strong>{position.symbol}{position.display_name ? ` · ${position.display_name}` : ""}</strong><small>候选评分 {position.candidate_score}/100 · 模拟建仓于 {new Date(position.opened_at).toLocaleString()}</small></div><strong className={profitTone(position.unrealized_pnl)}>{formatPortfolioMoney(position.unrealized_pnl, currency, true)}</strong></div><dl className="position-holding-metrics"><div><dt>持有股数</dt><dd>{formatPositionNumber(position.quantity)}</dd></div><div><dt>平均成本</dt><dd>{formatPositionNumber(position.average_cost)} {currency}</dd></div><div><dt>成本金额</dt><dd>{formatPortfolioMoney(position.cost_amount, currency)}</dd></div><div><dt>现价 / 市值</dt><dd>{position.last_price === null ? "行情不可用" : `${formatPositionNumber(position.last_price)} · ${formatPortfolioMoney(position.market_value, currency)}`}</dd></div><div><dt>累计收益</dt><dd className={profitTone(position.unrealized_pnl)}>{formatPortfolioChange(position.unrealized_pnl, currency, position.unrealized_pnl_percent)}</dd></div><div><dt>当日盈亏</dt><dd className={profitTone(position.daily_pnl)}>{formatPortfolioMoney(position.daily_pnl, currency, true)}</dd></div><div><dt>本月持仓盈亏</dt><dd className={profitTone(position.month_to_date_pnl)}>{formatPortfolioMoney(position.month_to_date_pnl, currency, true)}</dd></div></dl><AiExitProtection position={position} currency={currency} /><div className="ai-factor-context">{position.factor_context.map((factor) => <span className="tag info" key={factor}>{factor}</span>)}</div><ul className="ai-simulation-rationale">{position.rationale.map((reason) => <li key={reason}>{reason}</li>)}</ul></article>)}</div> : <p className="muted portfolio-empty">当前没有持仓。AI 会在候选评分、可用因子和风险预算同时满足时才创建模拟买入。</p>}</section></section>;
-}
-
-function AiExitProtection({ position, currency }: { position: AiSimulationOverview["positions"][number]; currency: string }) {
-  const plan = position.exit_plan;
-  const actions: Record<string, string> = { hold: "继续观察", partial_exit: "分批止盈", full_exit: "退出", discipline_hold: "遵守个人纪律", settlement_hold: "当日买入，等待可卖日" };
-  const unit = position.instrument_type === "equity" ? "股" : "份";
-  const qty = formatPositionNumber(position.quantity);
-  const takeQty = formatPositionNumber(position.first_profit_sell_quantity ?? "0");
-  const disciplined = plan?.action === "discipline_hold";
-  const crossed = position.last_price !== null && (Number(position.last_price) <= Number(position.hard_stop_price) || (position.profit_take_stage === 0 && Number(position.last_price) >= Number(position.first_profit_target_price)) || (position.profit_take_stage > 0 && position.trailing_stop_price !== null && Number(position.last_price) <= Number(position.trailing_stop_price)));
-  return <section className="ai-exit-protection">
-    <p><strong>买入成交均价：{position.buy_price == null ? "成交记录暂不可用" : `${formatPositionNumber(position.buy_price)} ${currency}`}</strong> · 含费用平均成本：{formatPositionNumber(position.average_cost)} {currency}</p>
-    <p className="muted">买入价来自模拟成交记录，已包含成交滑点；平均成本另计模拟费用。</p>
-    <h4>{disciplined ? "自动卖出参考（当前由个人纪律接管）" : "价格与卖出数量"}</h4>
-    <ul>
-      <li>止损：有效报价 ≤ <strong>{formatPositionNumber(position.hard_stop_price)} {currency}</strong>，卖出全部 <strong>{qty} {unit}</strong>。</li>
-      {position.profit_take_stage === 0 ? <li>首次止盈：有效报价 ≥ <strong>{formatPositionNumber(position.first_profit_target_price)} {currency}</strong>，卖出 <strong>{takeQty} {unit}</strong>；剩余仓位转入移动保护。</li> : <li>首次止盈已执行，不再按首次目标重复卖出。</li>}
-      {position.profit_take_stage > 0 && position.trailing_stop_price !== null ? <li>移动止盈：有效报价 ≤ <strong>{formatPositionNumber(position.trailing_stop_price)} {currency}</strong>，卖出剩余 <strong>{qty} {unit}</strong>；保护线会随复核调整。</li> : <li>移动止盈：首次止盈后启用，具体保护价在复核后显示。</li>}
-      <li>趋势退出：跌破 20 日均线且至少两项技术风险确认时，卖出剩余全部；没有固定触发价。</li>
-    </ul>
-    {crossed && !disciplined && <p className="notice">页面估值已达到价格条件，等待有效交易时段重新获取报价并审核。刷新估值不会执行卖出，不能据此认定已经成交。</p>}
-    <strong>动态卖出计划 · {plan ? actions[plan.action] ?? "观察" : "等待下一次复核建档"}</strong><div><span>风险保护价 {formatPositionNumber(position.hard_stop_price)} {currency}</span><span>首次止盈价 {formatPositionNumber(position.first_profit_target_price)} {currency}</span><span>持仓高水位 {formatPositionNumber(position.highest_price)} {currency}</span><span>{position.profit_take_stage > 0 ? "已分批止盈" : "等待首次止盈"}</span>{position.trailing_stop_price !== null && <span>移动保护 {formatPositionNumber(position.trailing_stop_price)} {currency}</span>}</div>{plan && <><small>保护价更新于 {new Date(plan.reviewed_at).toLocaleString()}（每次有效复核重新计算，数值可能保持不变）</small><ul>{plan.basis.map((reason, index) => <li key={index}>{reason}</li>)}</ul>{plan.data_notes.length > 0 && <details><summary>数据依据与缺失提示</summary>{plan.data_notes.map((note, index) => <p key={index}>{note}</p>)}</details>}</>}<small>个人纪律优先，以上自动保护价在存在适用纪律时仅作参考。价格是触发条件，并非保证成交价；仅在有效交易时段定时复核，不是逐笔监控，不保证收益。</small></section>;
-}
-
-function AiSimulationDecisionReports({ reports }: { reports: AiSimulationOverview["decision_reports"] }) {
-  if (!reports.length) return null;
-  return <section className="panel ai-decision-panel">
-    <h2>本轮决策与未建仓原因</h2><p className="muted">保留最近一轮的新闻研究、因子与纪律判断，直到下一轮自动或手动模拟完成；刷新行情不会清除。</p>
-    <div className="ai-decision-list">{reports.map(report => <article key={report.symbol}>
-      <strong>{report.symbol}{report.display_name ? ` · ${report.display_name}` : ""} · {report.decision === "buy" ? "模拟买入" : report.decision === "already_held" ? "已有持仓" : "未建仓"}</strong>
-      <p>评分 {report.score}/100 · 支持 {report.supportive_factor_count} · 逆风 {report.adverse_factor_count}</p>
-      {report.blockers.map(blocker => <p key={blocker}>{blocker}</p>)}
-      {(report.research_notes ?? []).map((note, index) => <p className="muted" key={index}>{note}</p>)}
-      {report.unavailable_factor_ids.length > 0 && <small>缺失因子：{report.unavailable_factor_ids.map(displayText).join("、")}</small>}
-    </article>)}</div>
-  </section>;
-}
-
 function PositionHoldingMetrics({ position, valuation }: { position: PaperPosition; valuation?: PaperPositionValuation }) {
   const currency = currencyForPosition(position, valuation);
   return <dl className="position-holding-metrics"><div><dt>持有股数</dt><dd>{formatPositionNumber(position.quantity)}</dd></div><div><dt>平均成本</dt><dd>{formatPositionNumber(position.average_cost)} {currency}</dd></div><div><dt>成本金额</dt><dd>{formatPortfolioMoney(position.cost_amount, currency)}</dd></div><div><dt>累计盈亏</dt><dd className={profitTone(valuation?.unrealized_pnl ?? null)}>{valuation ? `${formatPortfolioMoney(valuation.unrealized_pnl, currency, true)} · ${formatPercentValue(valuation.unrealized_pnl_percent)}` : "行情不可用"}</dd></div></dl>;
@@ -841,14 +570,8 @@ function PortfolioSummary({ overview }: { overview: PaperPortfolioOverview | nul
 
 function PortfolioMetric({ label, value, detail, note, tone }: { label: string; value: string; detail?: string; note?: string; tone?: string }) { return <article className="portfolio-metric"><small>{label}</small><strong className={tone}>{value}</strong>{detail && <span className={tone}>{detail}</span>}{note && <span>{note}</span>}</article>; }
 
-function formatPortfolioMoney(value: string | null, currency: string, signed = false) { if (value === null) return "—"; const number = Number(value); if (!Number.isFinite(number)) return value; const prefix = signed && number > 0 ? "+" : ""; return `${prefix}${new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 }).format(number)} ${currency}`; }
-function formatPositionNumber(value: string) { const number = Number(value); return Number.isFinite(number) ? new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 4 }).format(number) : value; }
 function calculatePositionCost(quantity: string, averageCost: string) { const result = Number(quantity) * Number(averageCost); return Number.isFinite(result) && result > 0 ? new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 }).format(result) : null; }
 function currencyForPosition(position: PaperPosition, valuation?: PaperPositionValuation) { if (valuation) return valuation.currency; if (position.market === "hong_kong") return "HKD"; if (position.market === "united_states") return "USD"; return "CNY"; }
-function formatPercentValue(value: string | null) { if (value === null) return "参考价不可用"; const number = Number(value); return Number.isFinite(number) ? `${number > 0 ? "+" : ""}${number.toFixed(2)}%` : value; }
-function profitTone(value: string | null) { return value !== null && Number(value) < 0 ? "profit down" : value !== null && Number(value) > 0 ? "profit up" : ""; }
-function formatPortfolioChange(value: string | null, currency: string, percent: string | null) { return `${formatPortfolioMoney(value, currency, true)} · ${formatPercentValue(percent)}`; }
-
 function FundWorkspace() {
   const [symbol, setSymbol] = useState("510300.SH"); const [market, setMarket] = useState<Market>("a_share"); const [instrumentType, setInstrumentType] = useState<InstrumentType>("etf");
   const [report, setReport] = useState<FundResearch | null>(null); const [error, setError] = useState<string | null>(null); const [loading, setLoading] = useState(false);
