@@ -273,11 +273,71 @@ async def main():
         assert audit["rule_review"]["action"] == "buy"
         assert not await audits.history(c, opened.position_id)
         assert (await repo.get(b)).cash_balance == D(100000)
+        await check_comparison(app, repo, audits, a)
         print(
             "PASS: legacy migration, isolated settings/API, weighted buy audit/thesis, atomic rollback, stale generation rejection, disabled no calls, disable-before-apply, enabled exit, isolated ledgers, pure quant creation and execution"
         )
     finally:
         await engine.dispose()
+
+
+async def check_comparison(app, repo, audits, source):
+    from uuid import uuid4
+    from ai_trading_agent.domain.aggregate.ai_simulation import AiSimulationRun, AiSimulationDecisionReport
+
+    root = "/api/v1/ai-simulation/accounts"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+        original = await repo.get(source)
+        before = (await audits.config(source))
+        response = await client.post(f"{root}/{source}/copy", json={
+            "account_name": "  量化对照  ", "use_llm": False,
+        })
+        assert response.status_code == 201 and response.json()["account_name"] == "量化对照"
+        key = UUID(response.json()["portfolio_id"])
+        clone = await repo.get(key)
+        assert clone.cash_balance == original.initial_capital == clone.initial_capital
+        assert clone.strategy_ids == original.strategy_ids and clone.discipline_ids == original.discipline_ids
+        assert not await repo.list_open_positions(key)
+        generation, cfg = await audits.config(key)
+        assert not cfg["use_llm"] and not cfg["position_enabled"]
+        assert not cfg.get("_portfolio")
+        rename = f"{root}/{key}/name"
+        assert (await client.patch(rename, json={"account_name": "x" * 33})).status_code == 422
+        assert (await client.patch(rename, json={"account_name": "对照二"})).status_code == 200
+        assert await audits.save_config(key, cfg, expected_generation=generation) == generation + 1
+        assert await audits.config(source) == before
+        listed = (await client.get(root)).json()
+        assert any(x["account_name"] == "对照二" and not x["use_llm"] for x in listed)
+
+        url = f"/api/v1/ai-simulation/comparison?first={source}&second={key}"
+        async def compare():
+            result = await client.get(url)
+            assert result.status_code == 200
+            return result.json()["lifetime"][1]
+
+        assert (await compare())["entry_percent"] is None
+        for index, (status, equity, action) in enumerate([
+            ("completed", 110000, "buy"), ("completed", 20000, None),
+            ("failed", None, None), ("completed", 99000, "skip"),
+        ]):
+            point = datetime.now(UTC) + timedelta(seconds=index)
+            decisions = () if not action else (AiSimulationDecisionReport(
+                "600737.SH", None, D(80), action, 1, 0, (), (), ("测试",),
+            ),)
+            await repo.save_run(AiSimulationRun(
+                uuid4(), key, Market.A_SHARE, "scheduled", status, point, point,
+                1, D(equity) if equity else None, decision_reports=decisions,
+                notices=("部分持仓行情不可用，组合总计仅覆盖已成功估值的持仓。",) if index == 1 else (),
+                error_message="fixture" if status == "failed" else None,
+            ))
+        result = await compare()
+        assert D(str(result["return_percent"])) == -1
+        assert D(str(result["max_drawdown_percent"])) == 10
+        assert D(str(result["entry_percent"])) == 50
+        assert result["valuations"] == 2 and result["missing_valuations"] == 1
+        await repo.save_portfolio(replace(clone, status="archived"))
+        assert (await client.get(url)).status_code == 404
+        print("PASS: clone, name, mode, paired performance, missing marks, archived account")
 
 
 asyncio.run(main())
