@@ -32,6 +32,15 @@ DEFAULT_FACTOR_WEIGHT = Decimal("0.10")
 DEFAULT_SIZE_PENALTY = ZERO
 
 
+def family_votes(directions: Mapping[str, str]) -> tuple[int, int]:
+    """Equal family votes. Opposing signals in a family cancel, missing values abstain."""
+    votes = [
+        sum({"supportive": 1, "adverse": -1}.get(directions.get(key, ""), 0) for key in keys)
+        for keys in FAMILIES.values()
+    ]
+    return sum(v > 0 for v in votes), sum(v < 0 for v in votes)
+
+
 def entry_factor_ids(instrument: Instrument, requested: set[str] | None) -> tuple[str, ...]:
     """Fix the denominator before looking at which data sources responded."""
     # The current entry workflow collects company valuation and disclosed ROE

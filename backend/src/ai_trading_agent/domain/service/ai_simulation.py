@@ -29,6 +29,7 @@ class AiSimulationCandidate:
     rationale: tuple[str, ...]
     factor_values: tuple[tuple[str, Decimal], ...] = ()
     selection: dict[str, object] | None = None
+    grouped_votes: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +63,8 @@ class EntryBudget:
     def explanation(self) -> str:
         coverage = (
             f"适用因子可用 {self.observed}/{self.expected} 项"
-            if self.expected else "所选策略没有适用的仓位因子"
+            if self.expected
+            else "所选策略没有适用的仓位因子"
         )
         return (
             f"{coverage}，保留原预算的 {self.multiplier:.2%}，"
@@ -103,17 +105,12 @@ def reconfigure_simulation_portfolio(
     if open_position_count < 0:
         raise ValueError("open_position_count must not be negative")
     if max_positions < open_position_count:
-        raise ValueError(
-            f"当前已有 {open_position_count} 个 AI 模拟持仓，最多持仓不能低于该数量。"
-        )
+        raise ValueError(f"当前已有 {open_position_count} 个 AI 模拟持仓，最多持仓不能低于该数量。")
 
     updated_cash = portfolio.cash_balance + (initial_capital - portfolio.initial_capital)
     if updated_cash < 0:
         minimum_capital = portfolio.initial_capital - portfolio.cash_balance
-        raise ValueError(
-            "为保留已有模拟持仓与交易记录，初始本金不能低于 "
-            f"{minimum_capital:.2f}。"
-        )
+        raise ValueError(f"为保留已有模拟持仓与交易记录，初始本金不能低于 {minimum_capital:.2f}。")
     return AiSimulationPortfolio(
         portfolio_id=portfolio.portfolio_id,
         market=portfolio.market,
@@ -181,15 +178,15 @@ def evaluate_simulated_entry(
         blockers.append(f"候选评分 {candidate.score}/100，低于建仓阈值 {minimum_score}。")
     # Only directional evidence can veto an entry. Missing and neutral
     # observations are not negative votes, and there is no minimum vote count.
-    if (
-        candidate.available_factor_ids
-        and candidate.adverse_factor_count > 0
-        and candidate.adverse_factor_count >= candidate.supportive_factor_count
-    ):
+    supportive, adverse = candidate.grouped_votes or (
+        candidate.supportive_factor_count,
+        candidate.adverse_factor_count,
+    )
+    unit = "组" if candidate.grouped_votes else "项"
+    if candidate.available_factor_ids and adverse > 0 and adverse >= supportive:
         blockers.append(
             "存在逆风因子且支持项未超过逆风项，暂缓建仓。"
-            f"支持 {candidate.supportive_factor_count} 项，"
-            f"逆风 {candidate.adverse_factor_count} 项。"
+            f"支持 {supportive} {unit}，逆风 {adverse} {unit}。"
         )
     if lot_size <= 0 or not Decimal("0") < max_position_percent <= Decimal("100"):
         raise ValueError("invalid allocation constraints")
@@ -203,11 +200,12 @@ def evaluate_simulated_entry(
     # Scale exposure by the strength of observed evidence.  This deliberately
     # keeps a cash buffer: a barely-qualified score receives a smaller starter
     # position, while a strong but imperfect signal cannot consume the full cap.
-    score_component = max(Decimal(0), min(Decimal("0.20"), (candidate.score - minimum_score) / Decimal("100")))
+    score_component = max(
+        Decimal(0), min(Decimal("0.20"), (candidate.score - minimum_score) / Decimal("100"))
+    )
     factor_component = min(
         Decimal("0.20"),
-        Decimal(candidate.supportive_factor_count - candidate.adverse_factor_count)
-        / Decimal("20"),
+        Decimal(supportive - adverse) / Decimal("20"),
     )
     confidence = min(Decimal("0.85"), Decimal("0.45") + score_component + factor_component)
     available = set(candidate.available_factor_ids)
@@ -245,10 +243,7 @@ def evaluate_simulated_entry(
             allocation_percent=amount / initial_capital * Decimal("100"),
             rationale=(
                 f"候选综合评分 {candidate.score}/100，达到模拟建仓阈值 {minimum_score}。",
-                (
-                    f"已观测因子中支持 {candidate.supportive_factor_count} 项、"
-                    f"逆风 {candidate.adverse_factor_count} 项。"
-                ),
+                (f"已观测因子中支持 {supportive} {unit}、逆风 {adverse} {unit}。"),
                 budget.explanation,
                 (
                     "按剩余槽位、单标的上限、证据强度及完整度分配 "

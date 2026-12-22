@@ -85,7 +85,9 @@ class SqlAlchemyAiSimulationRepository:
             ).all()
             return [_portfolio(record) for record in records]
 
-    async def save_portfolio(self, portfolio: AiSimulationPortfolio) -> AiSimulationPortfolio:
+    async def save_portfolio(
+        self, portfolio: AiSimulationPortfolio, *, initial_settings: dict | None = None
+    ) -> AiSimulationPortfolio:
         async with self._sessions() as session:
             record = await session.get(AiSimulationPortfolioRecord, str(portfolio.portfolio_id))
             if record is None:
@@ -105,6 +107,14 @@ class SqlAlchemyAiSimulationRepository:
                 None if not portfolio.strategy_ids else str(portfolio.strategy_ids[0])
             )
             record.status = portfolio.status
+            if initial_settings is not None:
+                from ai_trading_agent.infrastructure.repo.models import AgentAccountRecord
+
+                # An active account must never be visible before its decision mode is stored.
+                await session.flush()
+                session.add(AgentAccountRecord(
+                    portfolio_id=str(portfolio.portfolio_id), generation=1, settings=initial_settings
+                ))
             await session.commit()
             await session.refresh(record)
             return _portfolio(record)
@@ -196,6 +206,7 @@ class SqlAlchemyAiSimulationRepository:
                         "display_name": item.display_name,
                         "score": str(item.score),
                         "decision": item.decision,
+                        "stage": item.stage, "mode": item.mode,
                         "supportive_factor_count": item.supportive_factor_count,
                         "adverse_factor_count": item.adverse_factor_count,
                         "available_factor_ids": list(item.available_factor_ids),
@@ -319,6 +330,7 @@ def _run(record: AiSimulationRunRecord) -> AiSimulationRun:
                 else str(item["display_name"]),
                 score=Decimal(str(item["score"])),
                 decision=str(item["decision"]),
+                stage=item.get("stage"), mode=item.get("mode"),
                 supportive_factor_count=int(item["supportive_factor_count"]),
                 adverse_factor_count=int(item["adverse_factor_count"]),
                 available_factor_ids=tuple(str(value) for value in item["available_factor_ids"]),

@@ -139,6 +139,8 @@ class AiSimulationDecisionReport:
     unavailable_factor_ids: tuple[str, ...]
     blockers: tuple[str, ...]
     research_notes: tuple[str, ...] = ()
+    stage: str | None = None
+    mode: str | None = None
 
     def __post_init__(self) -> None:
         if self.decision not in {"buy", "skip", "already_held"}:

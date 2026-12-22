@@ -14,6 +14,9 @@ from ai_trading_agent.domain.service.stock_selection import (
 
 class AgentSettings(BaseModel):
     model_config = {"extra": "forbid"}
+    use_llm: bool = True
+    etf_scope: Literal["watchlist", "market"] = "watchlist"
+    factor_policy: Literal["votes", "groups"] = "votes"
     position_enabled: bool = False
     stock_scope: Literal["market", "watchlist", "custom"] = "market"
     stock_symbols: tuple[str, ...] = Field(default=(), max_length=300)
@@ -33,6 +36,8 @@ class AgentSettings(BaseModel):
 
     @model_validator(mode="after")
     def weights(self):
+        if not self.use_llm:
+            self.position_enabled = False
         if self.stock_scope == "custom" and not self.stock_symbols:
             raise ValueError("指定股票池至少需要一只股票")
         if self.workflow_weight + self.research_weight != 1:

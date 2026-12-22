@@ -715,6 +715,11 @@ class AiSimulationRunInput(BaseModel):
     strategy_ids: list[UUID] = Field(default_factory=list, max_length=8)
 
 
+class AiSimulationCreateInput(AiSimulationRunInput):
+    use_llm: bool = True
+    etf_scope: str = Field(default="watchlist", pattern="^(watchlist|market)$")
+
+
 class PositionExitPlanResponse(BaseModel):
     model_config = {"from_attributes": True}
     stop_price: Decimal
@@ -757,6 +762,8 @@ class AiSimulationPositionResponse(BaseModel):
 
 
 class AiSimulationDecisionResponse(BaseModel):
+    stage: str | None = None
+    mode: str | None = None
     research_notes: list[str] = Field(default_factory=list)
     symbol: str
     display_name: str | None
@@ -800,7 +807,7 @@ class AiSimulationRunResponse(BaseModel):
                     symbol=item.symbol,
                     display_name=item.display_name,
                     score=item.score,
-                    decision=item.decision,
+                    decision=item.decision, stage=item.stage, mode=item.mode,
                     supportive_factor_count=item.supportive_factor_count,
                     adverse_factor_count=item.adverse_factor_count,
                     available_factor_ids=list(item.available_factor_ids),
@@ -839,7 +846,10 @@ class AiSimulationOverviewResponse(BaseModel):
 
     @classmethod
     def from_domain(cls, overview: AiSimulationOverview) -> AiSimulationOverviewResponse:
-        from ai_trading_agent.domain.service.simulated_execution import minimum_trade_unit, quantity_for_partial_exit
+        from ai_trading_agent.domain.service.simulated_execution import (
+            minimum_trade_unit,
+            quantity_for_partial_exit,
+        )
         portfolio = overview.portfolio
         return cls(
             portfolio_id=portfolio.portfolio_id,
@@ -911,7 +921,7 @@ class AiSimulationOverviewResponse(BaseModel):
                     symbol=item.symbol,
                     display_name=item.display_name,
                     score=item.score,
-                    decision=item.decision,
+                    decision=item.decision, stage=item.stage, mode=item.mode,
                     supportive_factor_count=item.supportive_factor_count,
                     adverse_factor_count=item.adverse_factor_count,
                     available_factor_ids=list(item.available_factor_ids),

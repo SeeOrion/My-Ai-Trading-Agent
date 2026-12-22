@@ -3,8 +3,10 @@
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from uuid import uuid4
+
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
+
 from ai_trading_agent.infrastructure.repo.models import AgentAccountRecord, AgentAuditRecord
 
 
@@ -12,23 +14,30 @@ class AgentRepository:
     def __init__(self, sessions):
         self.sessions = sessions
 
+    @staticmethod
+    async def _insert_default(session, account):
+        await session.execute(
+            insert(AgentAccountRecord)
+            .values(portfolio_id=str(account), generation=0, settings={})
+            .on_conflict_do_nothing()
+        )
+
     async def ensure(self, account):
-        async with self.sessions() as session:
-            await session.execute(
-                insert(AgentAccountRecord)
-                .values(portfolio_id=str(account), generation=1, settings={})
-                .on_conflict_do_nothing()
-            )
-            await session.commit()
+        async with self.sessions() as session, session.begin():
+            await self._insert_default(session, account)
 
     async def config(self, account):
         async with self.sessions() as session:
             row = await session.get(AgentAccountRecord, str(account))
             return (row.generation, row.settings) if row else (0, {})
 
-    async def save_config(self, account, settings):
-        await self.ensure(account)
-        async with self.guard(account) as (session, row):
+    async def save_config(self, account, settings, *, expected_generation=None):
+        async with self.sessions() as session, session.begin():
+            # Missing rows have generation zero in config(). Check and write under one lock.
+            await self._insert_default(session, account)
+            row = await self._locked(session, account)
+            if expected_generation is not None and row.generation != expected_generation:
+                return None
             row.settings = settings
             row.generation += 1
             return row.generation
@@ -39,12 +48,15 @@ class AgentRepository:
         # committing action; after disable returns, an old generation cannot act.
         async with self.sessions() as session:
             async with session.begin():
-                row = await session.scalar(
-                    select(AgentAccountRecord)
-                    .where(AgentAccountRecord.portfolio_id == str(account))
-                    .with_for_update()
-                )
-                yield session, row
+                yield session, await self._locked(session, account)
+
+    @staticmethod
+    async def _locked(session, account):
+        return await session.scalar(
+            select(AgentAccountRecord)
+            .where(AgentAccountRecord.portfolio_id == str(account))
+            .with_for_update()
+        )
 
     async def audit(self, account, symbol, kind, payload, position_id=None):
         identifier = str(uuid4())
