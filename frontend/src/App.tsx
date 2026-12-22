@@ -16,19 +16,7 @@ import {
   askMarketQuestion, MarketQuestionAnswer, ClosingPlan, ClosingPlanItem, fetchClosingPlan, refreshClosingPlan
 } from "./api";
 
-type Page = "dashboard" | "watchlist" | "positions" | "funds" | "strategies" | "disciplines" | "documents" | "journal" | "settings";
-
-const navigation: Array<{ id: Page; label: string; description: string }> = [
-  { id: "dashboard", label: "总览", description: "盘后快报、指数总览、板块轮动与财经资讯" },
-  { id: "watchlist", label: "自选跟踪", description: "研究分析与单标的深度跟踪" },
-  { id: "positions", label: "模拟持仓", description: "手动成本、数量与未实现盈亏" },
-  { id: "funds", label: "基金 / ETF", description: "净值、收益、持仓、回撤与基金资讯" },
-  { id: "strategies", label: "个人策略", description: "编辑、注入、版本" },
-  { id: "disciplines", label: "个人纪律", description: "价位、仓位与退出规则" },
-  { id: "documents", label: "文档 / OCR", description: "研报与证据提取" },
-  { id: "journal", label: "交易日志", description: "导入、归因、复盘" },
-  { id: "settings", label: "设置", description: "私有部署与连接配置" }
-];
+import { Workspace, useWorkspacePage } from "./Workspace";
 
 const marketLabels: Record<Market, string> = {
   a_share: "A 股",
@@ -159,7 +147,8 @@ const defaultDiscipline: DisciplineInput = {
 };
 
 function App() {
-  const [page, setPage] = useState<Page>("dashboard");
+  const active = useWorkspacePage();
+  const page = active.id;
   const [factors, setFactors] = useState<Factor[]>([]);
   const [strategies, setStrategies] = useState<Strategy[]>([]);
   const [strategyError, setStrategyError] = useState<string | null>(null);
@@ -172,25 +161,17 @@ function App() {
   const reloadDisciplines = () => fetchDisciplines().then(setDisciplines).catch((error: Error) => setDisciplineError(error.message));
   useEffect(() => { reloadDisciplines(); }, []);
 
-  const active = navigation.find((item) => item.id === page)!;
-  return <main className="shell">
-    <aside className="sidebar">
-      <div className="brand"><span>◈</span><div><strong>我的 AI</strong><small>交易助手</small></div></div>
-      <nav aria-label="功能导航">{navigation.map((item) => <button key={item.id} className={page === item.id ? "nav active" : "nav"} onClick={() => setPage(item.id)}>{item.label}</button>)}</nav>
-      <div className="security">私有模式<br /><small>密钥只在后端环境中使用</small></div>
-    </aside>
-    <section className="content">
-      <header><div><p className="eyebrow">投资研究工作台</p><h1>{active.label}</h1><p>{active.description}</p></div><span className="pill">本机服务已连接</span></header>
+  return <Workspace active={active}>
+      {page === "trading" && <AiSimulationAccounts strategies={strategies} onOpenDisciplines={() => { window.location.hash = "disciplines"; }} />}
       {page === "dashboard" && <Dashboard />}
       {page === "watchlist" && <WatchlistWorkspace />}
-      {page === "positions" && <PaperPortfolioWorkspace strategies={strategies} onOpenDisciplines={() => setPage("disciplines")} />}
+      {page === "positions" && <ManualPaperPortfolioWorkspace />}
       {page === "funds" && <FundWorkspace />}
       {page === "strategies" && <StrategyWorkspace factors={factors} strategies={strategies} error={strategyError} reload={reloadStrategies} />}
       {page === "disciplines" && <DisciplineWorkspace disciplines={disciplines} error={disciplineError} reload={reloadDisciplines} />}
       {page === "settings" && <LLMUsagePanel />}
       {["documents", "journal"].includes(page) && <FutureWorkspace page={active.label} />}
-    </section>
-  </main>;
+  </Workspace>;
 }
 
 function TickerFields({ symbol, market, instrumentType = "equity", setSymbol, setMarket, allowedMarkets }: { symbol: string; market: Market; instrumentType?: InstrumentType; setSymbol: (value: string) => void; setMarket: (value: Market) => void; allowedMarkets?: readonly Market[] }) {
@@ -667,12 +648,6 @@ function localizeDataForDisplay(value: unknown): unknown {
     );
   }
   return value;
-}
-
-function PaperPortfolioWorkspace({ strategies, onOpenDisciplines }: { strategies: Strategy[]; onOpenDisciplines: () => void }) {
-  const [workspace, setWorkspace] = useState<"manual" | "ai">("manual");
-
-  return <section className="paper-portfolio-workspace"><div className="portfolio-mode-switch" role="tablist" aria-label="模拟持仓模式"><button className={workspace === "manual" ? "secondary active" : "secondary"} onClick={() => setWorkspace("manual")}>手动模拟持仓</button><button className={workspace === "ai" ? "secondary active" : "secondary"} onClick={() => setWorkspace("ai")}>AI 模拟选股与交易</button></div>{workspace === "manual" ? <ManualPaperPortfolioWorkspace /> : <AiSimulationAccounts strategies={strategies} onOpenDisciplines={onOpenDisciplines} />}</section>;
 }
 
 function ManualPaperPortfolioWorkspace() {

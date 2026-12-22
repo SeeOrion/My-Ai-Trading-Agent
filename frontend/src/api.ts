@@ -304,6 +304,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json() as Promise<T>;
 }
 
+export function checkBackend() {
+  return request<{ status: string }>("/healthz", { signal: AbortSignal.timeout(6000) })
+    .then(result => result.status === "ok").catch(() => false);
+}
+
 export const fetchFactors = () => request<Factor[]>("/api/v1/factors");
 export const fetchQuote = (symbol: string, market: Market, instrumentType: InstrumentType = "equity") =>
   request<Quote>("/api/v1/market/quote", { method: "POST", body: JSON.stringify({ symbol, market, instrument_type: instrumentType }) });
