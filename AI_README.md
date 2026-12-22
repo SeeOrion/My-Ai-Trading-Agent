@@ -33,7 +33,7 @@
 - 刷新失败时仅允许复用交易所最近已结束交易日的缓存；保留交易日期、来源和抓取时间。不能把上个交易日缓存冒充今日收盘价。数据库保存失败不丢弃本次有效价格，会返回提示。
 - `domain/service/monthly_basis.py`：AI 持仓传入 `opened_at`；本月买入以均价为基准，跨月持仓用月初前收盘价。缺少月初价时按成本估算并明确提示不是严格月收益。手动录入未提供真实买入日期，不用录入时间冒充买入时间。这里统计当前剩余持仓，不是包含已平仓损益、分红、费用的完整月度账本。
 
-- 模拟持仓两个页签均提供“刷新收盘价”；GET overview 的 `close_only=true` 只计算估值，不写交易、运行历史或账户。
+- AI 选股与交易和手动模拟持仓均提供“刷新收盘价”；GET overview 的 `close_only=true` 只计算估值，不写交易、运行历史或账户。
 - `interfaces/facade/closing_valuation.py` 复用历史行情适配器，使用未复权价格及交易所日历，排除尚未收盘的日线，返回实际价格日期。无可用收盘价时不以盘中价格替代。
 - AI 页可通过“刷新最新行情”退出收盘估值模式；收盘模式下继续刷新运行历史，不用盘中价格覆盖收盘估值。
 - `domain/service/simulation_failure.py` 区分网络、权限和休眠证据。调度延迟并伴随网络错误仅标“疑似电脑休眠中，A股权限获取失败”；有宿主机确认证据才使用无“疑似”的文案。原始错误保存在运行记录 notices，可展开查看。不会追溯改写旧记录。
@@ -137,7 +137,15 @@ AI-Trading-Agent/
 │   │   └── interfaces/             # HTTP、DTO、组装层、定时任务
 │   └── tests/                      # 与源代码层级相对应的 pytest 测试
 └── frontend/
-    ├── src/App.tsx                 # 单页 UI、页面工作区与展示组件
+    ├── src/App.tsx                 # 组合各工作区，保留研究和手动持仓
+    ├── src/Workspace.tsx           # 固定导航和哈希路由，默认 trading，市场总览 dashboard
+    ├── src/trading/Accounts.tsx    # AI 模拟账户选择、设置、手动运行、按账户读取和刷新
+    ├── src/trading/TradingDashboard.tsx  # 首页指标、资金分布、持仓、决策、运行记录
+    ├── src/trading/RunChart.tsx    # 复核记录的评分和总权益曲线
+    ├── src/trading/ExitProtection.tsx  # 持仓保护价与分批卖出计划
+    ├── src/trading/dashboard.css   # 交易首页与小屏布局，导航样式在 src/workspace.css
+    ├── src/display.ts              # 中文标签及金额、涨跌、日期格式
+    ├── test/trading.test.mjs       # npm test 运行隔离的渲染测试
     ├── src/api.ts                  # 所有 HTTP DTO 与请求函数的唯一入口
     ├── src/styles.css              # 全局样式（浅色、紧凑 UI）
     ├── src/main.tsx                # React 启动入口
@@ -363,6 +371,12 @@ Tushare 日线（明确标记为日终/非实时）
 10. `news_sentiment`：新闻情绪
 
 因子元数据是可审计的声明，不是用户可执行脚本。回测/诊断必须使用 `(as_of, realized_for)` 的时间边界，`realized_for` 必须晚于 `as_of`，以避免前视偏差。
+
+### 默认首页与复核记录
+
+根路径和 `#trading` 打开 AI 模拟交易。`#positions` 为手动持仓，`#dashboard` 保留市场总览。页面读取当前账户的 overview 和最近 14 次 runs，约每分钟同步。切换页面不会影响服务端调度。编辑设置、刷新估值或手动运行时暂停页面同步，过期响应不覆盖新状态。账户读取按 ID 隔离，返回后在当前页面生命周期内记住上次选择。
+
+评分曲线仅使用完成轮次内有效的 `decision_reports.score` 计算最高分和平均分，权益曲线只用同一账户运行时的 `total_equity`。两者按复核顺序等距排列，缺值留空。页面挂载不调用 run 接口。
 
 ### AI 模拟交易的硬规则
 
