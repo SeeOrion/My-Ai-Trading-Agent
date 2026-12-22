@@ -59,6 +59,7 @@ from ai_trading_agent.domain.service.stock_selection import (
     rank_stocks,
 )
 from ai_trading_agent.infrastructure.market_data.exchange_calendar import ExchangeTradingCalendar
+from ai_trading_agent.infrastructure.repo.agent import PROFILE
 from ai_trading_agent.infrastructure.repo.ai_simulation import SqlAlchemyAiSimulationRepository
 from ai_trading_agent.interfaces.facade.disciplines import (
     evaluate_active_disciplines,
@@ -111,7 +112,48 @@ async def resolve_simulation_account(repository, market, portfolio_id=None):
     return accounts[0] if accounts else None
 
 
-async def create_simulation_account(app: FastAPI, request: AiSimulationRunRequest, *, initial_settings=None):
+def account_summary(
+    account: AiSimulationPortfolio, settings: dict, name: str | None = None
+) -> dict:
+    return {
+        "portfolio_id": str(account.portfolio_id), "market": account.market,
+        "account_type": account.account_type, "initial_capital": str(account.initial_capital),
+        "currency": account.currency, "use_llm": settings.get("use_llm", True),
+        "account_name": name if name is not None else settings.get(PROFILE, {}).get("name", ""),
+    }
+
+
+async def copy_simulation_account(app: FastAPI, source_id: UUID, name: str, use_llm: bool):
+    """Copy configuration only. The new ledger starts in cash with a fresh ID."""
+    from ai_trading_agent.interfaces.facade.research_agents import settings
+
+    lock = _account_lock(app, source_id)
+    if lock.locked():
+        raise ValueError("源账户正在复核或更新，请稍后复制")
+    async with lock:
+        source = await ai_simulation_repository(app).get(source_id)
+        if source is None or source.status != "active":
+            raise LookupError("源账户不存在或已归档")
+        _, policy = await settings(app, source_id)
+        initial = AgentSettings.model_validate({
+            **policy.model_dump(), "use_llm": use_llm, "position_enabled": False,
+        })
+        account = await create_simulation_account(
+            app,
+            AiSimulationRunRequest(
+                market=Market(source.market), initial_capital=source.initial_capital,
+                account_type=source.account_type, max_positions=source.max_positions,
+                strategy_ids=source.strategy_ids, discipline_ids=source.discipline_ids,
+            ),
+            initial_settings=initial, account_name=name,
+        )
+        return account_summary(account, {"use_llm": use_llm}, name)
+
+
+async def create_simulation_account(
+    app: FastAPI, request: AiSimulationRunRequest, *,
+    initial_settings: AgentSettings | None = None, account_name: str = "",
+):
     await _validate_account_disciplines(app, request.market, request.discipline_ids or ())
     strategies = await _select_strategies(app, request.market, request.strategy_ids)
     _ensure_requested_strategies(request.strategy_ids, strategies)
@@ -123,7 +165,8 @@ async def create_simulation_account(app: FastAPI, request: AiSimulationRunReques
     if initial_settings is None:
         return await ai_simulation_repository(app).save_portfolio(account)
     return await ai_simulation_repository(app).save_portfolio(
-        account, initial_settings=initial_settings.model_dump(mode="json")
+        account, initial_settings={**initial_settings.model_dump(mode="json"),
+                                   PROFILE: {"name": account_name, "opening_known": True}}
     )
 
 

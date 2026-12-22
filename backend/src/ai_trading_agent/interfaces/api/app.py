@@ -21,6 +21,7 @@ from ai_trading_agent.application.portfolio import (
     SavePaperPositionHandler,
     SaveWatchlistHandler,
 )
+from ai_trading_agent.application.simulation_comparison import compare_accounts
 from ai_trading_agent.application.strategies import ListStrategiesHandler, SaveStrategyHandler
 from ai_trading_agent.domain.enums.candidates import CandidateRanking
 from ai_trading_agent.domain.enums.market import Market
@@ -34,10 +35,12 @@ from ai_trading_agent.infrastructure.rpc.llm_usage import usage_feature, usage_s
 from ai_trading_agent.interfaces.adapter.environment import load_runtime_environment
 from ai_trading_agent.interfaces.facade.ai_simulation import (
     AiSimulationRunRequest,
+    account_summary,
     ai_simulation_overview,
     ai_simulation_repository,
     ai_simulation_runs,
     best_entry_candidates,
+    copy_simulation_account,
     create_simulation_account,
     delete_simulation_account,
     run_ai_simulation,
@@ -93,6 +96,8 @@ from ai_trading_agent.interfaces.facade.watchlist_analysis import (
 from ai_trading_agent.interfaces.model.agent import AgentSettings
 from ai_trading_agent.interfaces.model.http import (
     DEFAULT_NEWS_SOURCES,
+    AccountCopyInput,
+    AccountNameInput,
     AiSimulationCreateInput,
     AiSimulationOverviewResponse,
     AiSimulationRunInput,
@@ -202,7 +207,7 @@ def create_app(
             CORSMiddleware,
             allow_origins=list(cors_origins),
             allow_credentials=True,
-            allow_methods=["GET", "POST", "PUT", "DELETE"],
+            allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
             allow_headers=["Authorization", "Content-Type"],
         )
     list_factors = ListFactorsHandler()
@@ -615,10 +620,40 @@ def create_app(
 
     @app.get("/api/v1/ai-simulation/accounts", tags=["ai-simulation"])
     async def list_simulation_accounts():
-        return [{"portfolio_id": str(a.portfolio_id), "market": a.market,
-                 "account_type": a.account_type,
-                 "initial_capital": str(a.initial_capital), "currency": a.currency}
-                for a in await ai_simulation_repository(app).list_active()]
+        from ai_trading_agent.interfaces.facade.research_agents import repository
+
+        accounts = await ai_simulation_repository(app).list_active()
+        profiles = await repository(app).profiles(accounts)
+        return [account_summary(a, profiles.get(str(a.portfolio_id), {})) for a in accounts]
+
+    @app.patch("/api/v1/ai-simulation/accounts/{portfolio_id}/name", tags=["ai-simulation"])
+    async def rename_account(portfolio_id: UUID, payload: AccountNameInput):
+        from ai_trading_agent.interfaces.facade.research_agents import repository
+
+        account = await require_agent_account(portfolio_id)
+        data = await repository(app).rename(portfolio_id, payload.account_name)
+        return account_summary(account, data)
+
+    @app.post("/api/v1/ai-simulation/accounts/{portfolio_id}/copy",
+              tags=["ai-simulation"], status_code=201)
+    async def copy_account(portfolio_id: UUID, payload: AccountCopyInput):
+        try:
+            return await copy_simulation_account(
+                app, portfolio_id, payload.account_name, payload.use_llm
+            )
+        except LookupError as error:
+            raise HTTPException(404, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, detail=str(error)) from error
+
+    @app.get("/api/v1/ai-simulation/comparison", tags=["ai-simulation"])
+    async def account_comparison(first: UUID, second: UUID):
+        try:
+            return await compare_accounts(ai_simulation_repository(app), first, second)
+        except LookupError as error:
+            raise HTTPException(404, detail=str(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, detail=str(error)) from error
 
     @app.delete("/api/v1/ai-simulation/accounts/{portfolio_id}", status_code=204, tags=["ai-simulation"])
     async def delete_simulation_account_endpoint(portfolio_id: UUID):
@@ -638,10 +673,10 @@ def create_app(
                 account_type=payload.account_type,
                 market=payload.market, initial_capital=payload.initial_capital,
                 max_positions=payload.max_positions, discipline_ids=None if payload.discipline_ids is None else tuple(payload.discipline_ids), strategy_ids=tuple(payload.strategy_ids)),
-                initial_settings=AgentSettings(use_llm=payload.use_llm, etf_scope=payload.etf_scope))
-            return {"portfolio_id": str(account.portfolio_id), "market": account.market,
-                    "account_type": account.account_type,
-                    "initial_capital": str(account.initial_capital), "currency": account.currency}
+                initial_settings=AgentSettings(use_llm=payload.use_llm, etf_scope=payload.etf_scope),
+                account_name=payload.account_name,
+            )
+            return account_summary(account, {"use_llm": payload.use_llm}, payload.account_name)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from error
 

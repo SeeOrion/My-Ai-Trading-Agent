@@ -9,6 +9,14 @@ from sqlalchemy.dialects.postgresql import insert
 
 from ai_trading_agent.infrastructure.repo.models import AgentAccountRecord, AgentAuditRecord
 
+# Private account metadata shares the versioned settings document, but never enters
+# a model context, a settings PUT, or an agent audit. Writes use the same row lock.
+PROFILE = "_portfolio"
+
+
+def decision_settings(raw):
+    return {key: value for key, value in raw.items() if key != PROFILE}
+
 
 class AgentRepository:
     def __init__(self, sessions):
@@ -29,7 +37,7 @@ class AgentRepository:
     async def config(self, account):
         async with self.sessions() as session:
             row = await session.get(AgentAccountRecord, str(account))
-            return (row.generation, row.settings) if row else (0, {})
+            return (row.generation, decision_settings(row.settings)) if row else (0, {})
 
     async def save_config(self, account, settings, *, expected_generation=None):
         async with self.sessions() as session, session.begin():
@@ -38,9 +46,36 @@ class AgentRepository:
             row = await self._locked(session, account)
             if expected_generation is not None and row.generation != expected_generation:
                 return None
-            row.settings = settings
+            row.settings = {**settings, PROFILE: row.settings.get(PROFILE, {})}
             row.generation += 1
             return row.generation
+
+    async def profiles(self, accounts):
+        if not accounts:
+            return {}
+        async with self.sessions() as session:
+            query = select(AgentAccountRecord).where(
+                AgentAccountRecord.portfolio_id.in_([str(a.portfolio_id) for a in accounts])
+            )
+            return {row.portfolio_id: row.settings for row in await session.scalars(query)}
+
+    async def rename(self, account, name):
+        async with self.sessions() as session, session.begin():
+            await self._insert_default(session, account)
+            row = await self._locked(session, account)
+            profile = {**row.settings.get(PROFILE, {}), "name": name}
+            row.settings = {**row.settings, PROFILE: profile}
+            return row.settings
+
+    @classmethod
+    async def record_capital_change(cls, session, account, delta):
+        await cls._insert_default(session, account)
+        row = await cls._locked(session, account)
+        profile = dict(row.settings.get(PROFILE, {}))
+        profile["flows"] = [
+            *profile.get("flows", []), [datetime.now(UTC).isoformat(), str(delta)]
+        ]
+        row.settings = {**row.settings, PROFILE: profile}
 
     @asynccontextmanager
     async def guard(self, account):

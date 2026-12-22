@@ -6,7 +6,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ai_trading_agent.domain.ability.factors import FactorMetadata
 from ai_trading_agent.domain.aggregate.ai_simulation import AiSimulationOverview
@@ -715,7 +715,24 @@ class AiSimulationRunInput(BaseModel):
     strategy_ids: list[UUID] = Field(default_factory=list, max_length=8)
 
 
-class AiSimulationCreateInput(AiSimulationRunInput):
+class AccountNameInput(BaseModel):
+    account_name: str
+
+    @field_validator("account_name")
+    @classmethod
+    def normalize(cls, name: str) -> str:
+        name = name.strip()
+        if len(name) > 32 or (name and not name.isprintable()):
+            raise ValueError("账户名称限 32 个可显示字符")
+        return name
+
+
+class AccountCopyInput(AccountNameInput):
+    use_llm: bool
+
+
+class AiSimulationCreateInput(AiSimulationRunInput, AccountNameInput):
+    account_name: str = ""
     use_llm: bool = True
     etf_scope: str = Field(default="watchlist", pattern="^(watchlist|market)$")
 

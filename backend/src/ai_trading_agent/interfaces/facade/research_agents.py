@@ -19,7 +19,7 @@ from ai_trading_agent.domain.service.agent_review import (
     position_advice_eligible,
     review_entry,
 )
-from ai_trading_agent.infrastructure.repo.agent import AgentRepository
+from ai_trading_agent.infrastructure.repo.agent import AgentRepository, decision_settings
 from ai_trading_agent.infrastructure.rpc.llm_usage import usage_feature
 from ai_trading_agent.infrastructure.rpc.trading_model import ModelCircuit, TradingModel
 from ai_trading_agent.interfaces.facade.persistence import private_session_factory
@@ -43,7 +43,7 @@ def repository(app):
 
 async def settings(app, account):
     generation, raw = await repository(app).config(account)
-    return generation, AgentSettings.model_validate(raw)
+    return generation, AgentSettings.model_validate(decision_settings(raw))
 
 
 async def run_research(app, account, instrument, strategies, *, kind, position=None):
@@ -471,7 +471,7 @@ async def review_positions(app, trading_repo, portfolio, positions, strategies):
                     if (
                         row is None
                         or row.generation != payload["generation"]
-                        or not AgentSettings.model_validate(row.settings).position_enabled
+                        or not AgentSettings.model_validate(decision_settings(row.settings)).position_enabled
                     ):
                         outcome["blockers"].append("持仓 Agent 已关闭或配置版本已变化")
                     live = await trading_repo.get(portfolio.portfolio_id)
@@ -591,7 +591,7 @@ async def execute_buy(app, candidate, portfolio, strategies, simulated):
         if record is None or record.portfolio_id != str(portfolio.portfolio_id) or record.symbol != simulated.symbol:
             return portfolio, None, ("买入审核记录缺失或与账户、标的不匹配",)
         payload = record.payload
-        config = AgentSettings.model_validate(config_row.settings)
+        config = AgentSettings.model_validate(decision_settings(config_row.settings))
         if config_row.generation != payload["generation"]:
             blockers.append("账户决策配置已变化，旧审核不再执行")
         await session.scalar(

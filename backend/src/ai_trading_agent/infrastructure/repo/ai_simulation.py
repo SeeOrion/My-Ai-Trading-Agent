@@ -6,7 +6,8 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import Text, cast, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ai_trading_agent.domain.aggregate.ai_simulation import (
@@ -18,7 +19,10 @@ from ai_trading_agent.domain.aggregate.ai_simulation import (
 from ai_trading_agent.domain.aggregate.exit_plan import PositionExitPlan
 from ai_trading_agent.domain.aggregate.market import Instrument
 from ai_trading_agent.domain.enums.market import InstrumentType, Market
+from ai_trading_agent.domain.service.simulation_performance import AccountHistory, ReviewPoint
+from ai_trading_agent.infrastructure.repo.agent import PROFILE, AgentRepository
 from ai_trading_agent.infrastructure.repo.models import (
+    AgentAccountRecord,
     AiSimulationPortfolioRecord,
     AiSimulationPositionRecord,
     AiSimulationRunRecord,
@@ -93,6 +97,10 @@ class SqlAlchemyAiSimulationRepository:
             if record is None:
                 record = AiSimulationPortfolioRecord(portfolio_id=str(portfolio.portfolio_id))
                 session.add(record)
+            elif portfolio.initial_capital != record.initial_capital:
+                await AgentRepository.record_capital_change(
+                    session, portfolio.portfolio_id, portfolio.initial_capital - record.initial_capital
+                )
             record.market = portfolio.market
             record.currency = portfolio.currency
             record.initial_capital = portfolio.initial_capital
@@ -108,8 +116,6 @@ class SqlAlchemyAiSimulationRepository:
             )
             record.status = portfolio.status
             if initial_settings is not None:
-                from ai_trading_agent.infrastructure.repo.models import AgentAccountRecord
-
                 # An active account must never be visible before its decision mode is stored.
                 await session.flush()
                 session.add(AgentAccountRecord(
@@ -118,6 +124,52 @@ class SqlAlchemyAiSimulationRepository:
             await session.commit()
             await session.refresh(record)
             return _portfolio(record)
+
+    async def comparison_histories(self, ids: tuple[UUID, UUID]) -> tuple[AccountHistory, ...]:
+        # Select flags, not the full decision narratives. Convert JSON to jsonb first
+        # so older Unicode-escaped notices are decoded before matching the markers.
+        portfolio = AiSimulationPortfolioRecord
+        run = AiSimulationRunRecord
+        agent = AgentAccountRecord
+        keys = [str(key) for key in ids]
+        reports = cast(run.decision_reports, JSONB)
+        notices = cast(cast(run.notices, JSONB), Text)
+        incomplete = notices.contains("未纳入组合估值") | notices.contains("组合总计仅覆盖")
+        async with self._sessions() as session:
+            accounts = (await session.execute(
+                select(portfolio, agent.settings)
+                .outerjoin(agent, agent.portfolio_id == portfolio.portfolio_id)
+                .where(portfolio.status == "active", portfolio.portfolio_id.in_(keys))
+            )).all()
+            if len(accounts) != 2:
+                return ()
+            if len({(p.market, p.currency, p.account_type) for p, _ in accounts}) != 1:
+                raise ValueError("请对比同市场、同币种和同类型的模拟账户")
+            rows = await session.execute(
+                select(
+                    run.portfolio_id, run.started_at, run.completed_at, run.total_equity,
+                    incomplete, reports.contains([{"decision": "skip"}]),
+                    reports.contains([{"decision": "buy"}]),
+                )
+                .where(run.portfolio_id.in_(keys), run.status == "completed")
+                .order_by(run.completed_at, run.run_id)
+            )
+            points = {key: [] for key in keys}
+            for key, start, end, equity, missing, skipped, bought in rows:
+                points[key].append(ReviewPoint(
+                    start, end, None if missing else equity, skipped or bought, bought
+                ))
+            history = {}
+            for p, settings in accounts:
+                meta = (settings or {}).get(PROFILE, {})
+                history[p.portfolio_id] = AccountHistory(
+                    UUID(p.portfolio_id), p.created_at, p.initial_capital,
+                    tuple(points[p.portfolio_id]),
+                    tuple((datetime.fromisoformat(t), Decimal(delta))
+                          for t, delta in meta.get("flows", [])),
+                    opening_known=meta.get("opening_known", False),
+                )
+            return tuple(history[key] for key in keys)
 
     async def list_open_positions(self, portfolio_id: UUID) -> list[AiSimulationPosition]:
         async with self._sessions() as session:
