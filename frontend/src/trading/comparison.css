@@ -1,0 +1,45 @@
+.trade-desk .account-picker { min-width:0; max-width:min(100%,320px); }
+.account-picker select { text-overflow:ellipsis; }
+.account-name { margin-bottom:16px; }
+.account-name form { grid-template-columns:minmax(0,430px) auto 1fr; align-items:end; }
+.account-name [role=status] { color:#4a6286; margin-bottom:9px; }
+.create-account[open] { max-height:90dvh; overflow:auto; }
+.create-account label.check { display:flex; gap:8px; align-items:center; }
+.create-account .check input { width:16px; height:16px; margin:0; }
+.compare-accounts { grid-column:1/-1; font-variant-numeric:tabular-nums; }
+.compare-accounts .desk-head { flex-wrap:wrap; justify-content:flex-start; gap:9px; }
+.compare-accounts h2 { margin-right:auto; }
+.compare-accounts select { max-width:min(100%,265px); min-width:0; width:auto; padding:6px; font-size:13px; }
+.pair-period { display:flex; gap:3px; background:#f0f4fa; border-radius:8px; padding:3px; }
+.pair-period button { font:inherit; font-size:12px; font-weight:550; background:transparent; color:#516480;
+  cursor:pointer; border:0; border-radius:6px; padding:6px 11px; }
+.pair-period [aria-pressed=true] { color:#1f52d4; background:white; box-shadow:0 1px 4px #1238761c; }
+.pair-table { margin:12px 0 6px; }
+.pair-fields { display:grid; align-items:center; gap:12px; grid-template-columns:minmax(200px,1.5fr) repeat(3,minmax(0,1fr)); }
+.pair-fields:first-child { padding:8px 12px; background:#f6f8fc; font-size:12px; color:#546680; border-radius:7px; }
+.pair-row { border-bottom:1px solid #edf1f6; padding:12px; }
+.pair-row b { font-size:17px; letter-spacing:-.3px; }
+.pair-row small { display:block; margin-top:5px; color:#667893; font-size:12px; }
+.pair-title strong { font-size:14px; word-break:break-word; }
+.pair-title span { display:inline-block; border-radius:5px; padding:3px 7px; margin-left:8px; font-size:11px; font-weight:600; }
+.pair-title .model { color:#2856cf; background:#edf2ff; }
+.pair-title .quant { color:#007778; background:#e3f6f5; }
+.pair-row > div:not(.pair-title) span { display:none; }
+.compare-accounts details { color:#647590; line-height:1.65; font-size:12px; }
+.compare-accounts summary { cursor:pointer; padding-top:4px; }
+.compare-accounts details p { margin:5px 0; }
+@media (max-width: 800px) {
+  .pair-fields:first-child {display:none;}
+  .pair-row { grid-template-columns:repeat(3,minmax(0,1fr)); padding:12px 0; gap:9px; }
+  .pair-title {grid-column:1/-1;}
+  .pair-row > div:not(.pair-title) span {display:block; font-size:12px; margin-bottom:5px; color:#556680;}
+  .pair-row small {font-size:11px;}
+  .pair-row b {font-size:15px;}
+  .account-name form {grid-template-columns:minmax(0,1fr) auto;}
+  .account-name [role=status] {grid-column:1/-1;}
+}
+@media (max-width: 520px) {
+  .compare-accounts h2 {width:100%;}
+  .compare-accounts .desk-head select {max-width:100%;width:100%;}
+  .compare-accounts .text-action {margin-left:auto;}
+}

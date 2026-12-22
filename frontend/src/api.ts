@@ -278,11 +278,38 @@ export interface PaperPosition extends PaperPositionInput { position_id: string;
 export interface PaperPositionValuation extends PaperPosition { last_price: string; currency: string; observed_at: string; source: string; market_value: string; unrealized_pnl: string; unrealized_pnl_percent: string; daily_pnl: string | null; daily_pnl_percent: string | null; month_to_date_pnl: string | null; month_to_date_pnl_percent: string | null; month_reference_date: string | null; }
 export interface PaperPortfolioCurrencySummary { currency: string; position_count: number; initial_principal: string; total_market_value: string; cumulative_pnl: string; cumulative_return_percent: string; daily_pnl: string | null; daily_return_percent: string | null; month_to_date_pnl: string | null; month_to_date_return_percent: string | null; daily_coverage_count: number; month_coverage_count: number; }
 export interface PaperPortfolioOverview { observed_at: string; valued_position_count: number; total_position_count: number; currencies: PaperPortfolioCurrencySummary[]; valuations: PaperPositionValuation[]; notices: string[]; }
-export interface AiSimulationAccount { portfolio_id: string; account_type: "equity" | "etf"; market: Exclude<Market, "fund">; initial_capital: string; currency: string; }
+export interface AccountPerformance {
+  portfolio_id: string;
+  start: string;
+  last_review: string | null;
+  last_valuation: string | null;
+  return_percent: number | null;
+  entry_percent: number | null;
+  max_drawdown_percent: number | null;
+  evaluated: number;
+  entries: number;
+  valuations: number;
+  missing_valuations: number;
+}
+export interface PerformancePair {
+  lifetime: AccountPerformance[];
+  common: AccountPerformance[];
+}
+export const compareSimulationAccounts = (first: string, second: string) =>
+  request<PerformancePair>("/api/v1/ai-simulation/comparison?" + new URLSearchParams({first, second}));
+export const renameSimulationAccount = (id: string, name: string) =>
+  request<AiSimulationAccount>(`/api/v1/ai-simulation/accounts/${encodeURIComponent(id)}/name`, {
+    method: "PATCH", body: JSON.stringify({account_name: name}),
+  });
+export const copySimulationAccount = (id: string, name: string, llm: boolean) =>
+  request<AiSimulationAccount>(`/api/v1/ai-simulation/accounts/${encodeURIComponent(id)}/copy`, {
+    method: "POST", body: JSON.stringify({account_name: name, use_llm: llm}),
+  });
+export interface AiSimulationAccount { account_name: string; use_llm: boolean; portfolio_id: string; account_type: "equity" | "etf"; market: Exclude<Market, "fund">; initial_capital: string; currency: string; }
 export interface AiSimulationRunInput { portfolio_id?: string; account_type?: "equity" | "etf"; discipline_ids?: string[]; market: Exclude<Market, "fund">; initial_capital: string; max_positions: number; strategy_ids: string[]; }
 export const fetchAiSimulationAccounts = () => request<AiSimulationAccount[]>("/api/v1/ai-simulation/accounts");
 export const deleteAiSimulationAccount = (id: string) => request<void>(`/api/v1/ai-simulation/accounts/${encodeURIComponent(id)}`, { method: "DELETE" });
-export const createAiSimulationAccount = (payload: AiSimulationRunInput & Partial<DecisionSettings>) => request<AiSimulationAccount>("/api/v1/ai-simulation/accounts", { method: "POST", body: JSON.stringify(payload) });
+export const createAiSimulationAccount = (payload: AiSimulationRunInput & Partial<DecisionSettings> & {account_name?: string}) => request<AiSimulationAccount>("/api/v1/ai-simulation/accounts", { method: "POST", body: JSON.stringify(payload) });
 export interface AiSimulationPosition { position_id: string; symbol: string; display_name: string | null; market: Market; instrument_type: InstrumentType; quantity: string; average_cost: string; cost_amount: string; candidate_score: string; factor_context: string[]; rationale: string[]; opened_at: string; highest_price: string; profit_take_stage: number; hard_stop_price: string; first_profit_target_price: string; trailing_stop_price: string | null; last_price: string | null; market_value: string | null; unrealized_pnl: string | null; unrealized_pnl_percent: string | null; daily_pnl: string | null; month_to_date_pnl: string | null; source: string | null; }
 export interface AiSimulationDecision { mode?: "llm" | "quant" | null; stage?: string | null; symbol: string; display_name: string | null; score: string; decision: "buy" | "skip" | "already_held"; supportive_factor_count: number; adverse_factor_count: number; available_factor_ids: string[]; unavailable_factor_ids: string[]; blockers: string[]; research_notes?: string[]; }
 export interface AiSimulationRun { run_id: string; portfolio_id: string; market: Market; trigger: "manual" | "scheduled"; status: "completed" | "failed"; started_at: string; completed_at: string; position_count: number; total_equity: string | null; decision_reports: AiSimulationDecision[]; notices: string[]; error_message: string | null; }

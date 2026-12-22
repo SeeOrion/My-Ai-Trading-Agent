@@ -1,6 +1,6 @@
 import { TradingStatus } from "./TradingStatus";
 import { decisionReason } from "./DecisionControls";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   ArrowDownRight,
   ArrowUpRight,
@@ -406,6 +406,7 @@ function RunHistory({
 export function TradingDashboard(
   props: Account &
     Prices & {
+      comparison?: ReactNode;
       syncing: boolean;
       runs: AiSimulationRun[];
       error: string | null;
@@ -417,6 +418,7 @@ export function TradingDashboard(
     <div className="desk-grid">
       <KeyMetrics overview={overview} />
       <TradingStatus key={overview.portfolio_id} accountId={overview.portfolio_id} run={runs[0]} />
+      {props.comparison}
       <RunChart runs={runs} currency={overview.currency} />
       <Allocation overview={overview} />
       <Positions {...props} />

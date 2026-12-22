@@ -1,3 +1,4 @@
+import { AccountComparison, AccountNameField, RenameAccount, accountLabel } from "./AccountComparison";
 import { DecisionControls } from "./DecisionControls";
 import type { DecisionSettings } from "../api";
 import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
@@ -11,6 +12,7 @@ import {
   AiSimulationAccount,
   fetchAiSimulationAccounts,
   createAiSimulationAccount,
+  copySimulationAccount,
   deleteAiSimulationAccount,
   AiSimulationOverview,
   AiSimulationRun,
@@ -242,6 +244,14 @@ export function AiSimulationAccounts({
   useEffect(() => {
     lastAccount = selected;
   }, [selected]);
+  const [accountName, setAccountName] = useState("");
+  const [copyCurrent, setCopyCurrent] = useState(false);
+  function openCreate() {
+    setAccountName("");
+    setCopyCurrent(false);
+    setDecision({use_llm: true, etf_scope: "watchlist"});
+    setCreating(true);
+  }
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -272,7 +282,10 @@ export function AiSimulationAccounts({
     setBusy(true);
     setError(null);
     try {
-      const item = await createAiSimulationAccount({
+      const item = copyCurrent && account
+        ? await copySimulationAccount(account.portfolio_id, accountName.trim(), decision.use_llm)
+        : await createAiSimulationAccount({
+        account_name: accountName.trim(),
         market: accountType === "etf" ? "a_share" : market,
         use_llm: decision.use_llm,
         etf_scope: accountType === "etf" ? decision.etf_scope : "watchlist",
@@ -298,7 +311,7 @@ export function AiSimulationAccounts({
     const id = account.portfolio_id;
     if (
       !window.confirm(
-        `确认删除${marketLabels[account.market]}账户 · ${id.slice(0, 8)}？\n该账户将归档并停止定时复核，持仓与交易历史保留但不再展示，不会卖出持仓或影响其他账户。`,
+        `确认删除${accountLabel(account)}？\n该账户将归档并停止定时复核，持仓与交易历史保留但不再展示，不会卖出持仓或影响其他账户。`,
       )
     )
       return;
@@ -337,10 +350,9 @@ export function AiSimulationAccounts({
           <option value="" disabled>
             {loading ? "正在读取…" : "请选择账户"}
           </option>
-          {accounts.map((a, index) => (
+          {accounts.map(a => (
             <option key={a.portfolio_id} value={a.portfolio_id}>
-              {a.account_type === "etf" ? "模拟 ETF " : marketLabels[a.market]}账户 {index + 1} ·{" "}
-              {a.portfolio_id.slice(0, 8)}
+              {accountLabel(a)}
             </option>
           ))}
         </select>
@@ -353,7 +365,7 @@ export function AiSimulationAccounts({
         title="新建模拟账户"
         onClick={() => {
           setError(null);
-          setCreating(true);
+          openCreate();
         }}
       >
         <Plus size={18} />
@@ -381,6 +393,8 @@ export function AiSimulationAccounts({
         <AiSimulationWorkspace
           key={account.portfolio_id}
           account={account}
+          accounts={accounts}
+          updateAccount={patch => setAccounts(list => list.map(a => a.portfolio_id === account.portfolio_id ? {...a, ...patch} : a))}
           strategies={strategies}
           toolbar={toolbar}
           removing={busy}
@@ -401,7 +415,7 @@ export function AiSimulationAccounts({
               ) : (
                 <>
                   <p>选择股票或场内 ETF，设置本金。各账户独立记录持仓、交易和收益。</p>
-                  <button className="primary" onClick={() => setCreating(true)}>
+                  <button className="primary" onClick={openCreate}>
                     新建模拟账户
                   </button>
                 </>
@@ -437,6 +451,17 @@ export function AiSimulationAccounts({
             </button>
           </div>
           <form onSubmit={create}>
+            <AccountNameField value={accountName} change={setAccountName} />
+            {account && <label className="check">
+              <input type="checkbox" checked={copyCurrent} onChange={e => {
+                setCopyCurrent(e.target.checked);
+                if (e.target.checked) setDecision({...decision, use_llm: !account.use_llm});
+              }} />
+              复制当前账户配置
+            </label>}
+            {copyCurrent && account ? <p>
+              从「{accountLabel(account)}」复制本金 {normalizeEditableMoney(account.initial_capital)} {account.currency}、仓位上限、策略、个人纪律与筛选设置。新账户独立记账，不复制持仓和历史，持仓检验默认关闭。
+            </p> : <>
             <label>
               账户类型
               <select
@@ -475,10 +500,11 @@ export function AiSimulationAccounts({
                 onChange={(e) => setCapital(e.target.value)}
               />
             </label>
+            </>}
             <p>
               创建时不会立即买卖。各账户独立保存本金、持仓和历史，按所属市场交易时段定时复核。创建后可设置策略、纪律与仓位上限。
             </p>
-            <DecisionControls value={decision} onChange={setDecision} etf={accountType === "etf"} />
+            <DecisionControls value={decision} onChange={setDecision} etf={!copyCurrent && accountType === "etf"} />
             {error && (
               <div role="alert" className="notice">
                 {error}
@@ -495,6 +521,8 @@ export function AiSimulationAccounts({
 }
 
 function AiSimulationWorkspace({
+  accounts,
+  updateAccount,
   strategies,
   onOpenDisciplines,
   account,
@@ -505,6 +533,8 @@ function AiSimulationWorkspace({
   strategies: Strategy[];
   onOpenDisciplines: () => void;
   account: AiSimulationAccount;
+  accounts: AiSimulationAccount[];
+  updateAccount: (patch: Partial<Pick<AiSimulationAccount, "account_name" | "use_llm">>) => void;
   toolbar: (actions?: ReactNode, locked?: boolean) => ReactNode;
   removing: boolean;
   remove: () => void;
@@ -755,7 +785,8 @@ function AiSimulationWorkspace({
           ),
           locked || view === "settings",
         )}
-        <AgentSettingsPanel key={accountId} accountId={accountId} isStock={account.account_type === "equity"} />
+        <RenameAccount account={account} updated={item => updateAccount({account_name: item.account_name})} />
+        <AgentSettingsPanel onModeSaved={use_llm => updateAccount({use_llm})} key={accountId} accountId={accountId} isStock={account.account_type === "equity"} />
         <section className="panel account-editor">
           <h2>{overview ? "模拟账户设置" : "初始化模拟组合"}</h2>
           <p className="muted">
@@ -818,6 +849,7 @@ function AiSimulationWorkspace({
       )}
       {banner}
       <TradingDashboard
+        comparison={<AccountComparison accounts={accounts} account={account} reviewId={runHistory[0]?.run_id} />}
         overview={overview}
         runs={runHistory}
         error={runHistoryError}

@@ -34,7 +34,7 @@ function SelectionDetail({ data }: { data: StockSelectionAudit }) {
   </div>;
 }
 
-export function AgentSettingsPanel({ accountId, isStock }: {accountId: string; isStock: boolean}) {
+export function AgentSettingsPanel({ accountId, isStock, onModeSaved }: {accountId: string; isStock: boolean; onModeSaved: (useLlm: boolean) => void}) {
   const [config, setConfig] = useState<AgentSettings | null>(null);
   const [generation, setGeneration] = useState(0);
   const [symbols, setSymbols] = useState("");
@@ -64,6 +64,7 @@ export function AgentSettingsPanel({ accountId, isStock }: {accountId: string; i
         ...config, stock_symbols: config.stock_scope === "custom" ? selected : config.stock_symbols,
       };
       const result = await saveAgentSettings(accountId, next, current?.generation ?? generation); setGeneration(result.generation); setConfig(result.settings); setSymbols(result.settings.stock_symbols.join("，"));
+      onModeSaved(result.settings.use_llm);
       setMessage(disable ? "持仓检验已关闭，旧研究结果不再用于后续交易。" : "本账户决策设置已保存，下一轮复核将使用新设置。");
     } catch (e) {setMessage(e instanceof Error ? e.message : "保存失败");} finally {setBusy(false);}
   }

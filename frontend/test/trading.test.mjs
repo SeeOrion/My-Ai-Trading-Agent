@@ -14,6 +14,9 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { TradingDashboard } = await vite.ssrLoadModule("/src/trading/TradingDashboard.tsx");
+const { DecisionControls } = await vite.ssrLoadModule("/src/trading/DecisionControls.tsx");
+const { Funnel } = await vite.ssrLoadModule("/src/trading/TradingStatus.tsx");
+const { ComparisonRows, accountLabel } = await vite.ssrLoadModule("/src/trading/AccountComparison.tsx");
 const now = "2026-01-05T02:00:00Z";
 const account = {
   positions: [],
@@ -141,8 +144,6 @@ test("持仓展示成本、实际仓位、红涨绿跌与首批卖出数量", ()
   assert.doesNotMatch(html, /NaN|Infinity/);
 });
 
-const { DecisionControls } = await vite.ssrLoadModule("/src/trading/DecisionControls.tsx");
-const { Funnel } = await vite.ssrLoadModule("/src/trading/TradingStatus.tsx");
 
 test("模式选择仅显示当前账户值，股票账户不展示选基范围", () => {
   const controls = (llm, etf) => renderToStaticMarkup(createElement(DecisionControls, {
@@ -167,4 +168,22 @@ test("按实际阶段显示上轮漏斗，纯量化和旧记录不虚构研究�
   const pure = funnel([{...samples[5], mode: "quant"}]);
   assert.match(pure, /纯量化.*成交复核 1建仓 1/);
   assert.doesNotMatch(pure, /研究审核/);
+});
+
+
+test("对比表按账户 ID 配对，自定义名称和模式可区分，零值与待复核分开", () => {
+  const first = {account_name: "主账户", portfolio_id: "abcdef10", market: "a_share", use_llm: true};
+  const other = {account_name: "对照账户", portfolio_id: "98765420", market: "a_share", use_llm: false};
+  const fresh = {portfolio_id: other.portfolio_id, start: now, return_percent: 0, entry_percent: null,
+    max_drawdown_percent: null, evaluated: 0, entries: 0, valuations: 0, missing_valuations: 0};
+  const reviewed = {...fresh, portfolio_id: first.portfolio_id, last_valuation: now,
+    last_review: now, return_percent: 2.834, entry_percent: 25, max_drawdown_percent: 1.77,
+    entries: 1, evaluated: 4, valuations: 4, missing_valuations: 1};
+  const markup = renderToStaticMarkup(createElement(ComparisonRows, {
+    accounts: [first, other], rows: [fresh, reviewed],
+  })).replace(/<[^>]+>/g, "");
+  assert.match(markup, /主账户LLM 辅助.*\+2.83%.*25.00%.*1 \/ 4 轮.*1.77%.*跳过 1/);
+  assert.match(markup, /对照账户纯量化.*等待首次复核.*收益率0.00%.*建仓率—.*最大回撤—/);
+  assert.match(accountLabel(first), /主账户 · LLM 辅助/);
+  assert.match(accountLabel({...other,account_name:""}), /A 股账户 · 纯量化/);
 });
