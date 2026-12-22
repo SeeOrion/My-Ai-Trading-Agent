@@ -87,7 +87,7 @@ async def main():
             "status": "completed",
             "started_at": now.isoformat(),
             "report": report,
-            "rule_review": {"combined_score": "84"},
+            "rule_review": {"combined_score": "84", "action": "approved"},
             "trace": [],
         }
         identifier = await audits.audit(a, instrument.symbol, "buy", payload)
@@ -230,9 +230,51 @@ async def main():
             assert (
                 await session.scalar(select(func.count()).select_from(AiSimulationTradeRecord)) == 2
             )
+        # A new deterministic account must be visible with its policy from the first read.
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app), base_url="http://test"
+        ) as client:
+            route = "/api/v1/ai-simulation/accounts"
+            response = await client.post(route, json={
+                "market": "a_share", "initial_capital": "100000", "use_llm": False,
+            })
+            assert response.status_code == 201
+            c = UUID(response.json()["portfolio_id"])
+            url = f"{route}/{c}/agent-settings"
+            current = (await client.get(url)).json()
+            assert current["model_health"] is None
+            config = AgentSettings.model_validate(current["settings"])
+            assert not config.use_llm
+            stale = await client.put(url + "?expected_generation=0", json={"use_llm": True})
+            assert stale.status_code == 409 and (await client.get(url)).json() == current
+
+        from ai_trading_agent.domain.service.ai_simulation import evaluate_simulated_entry
+
+        quant = replace(simulated, score=candidate.score, rationale=())
+        decision = evaluate_simulated_entry(
+            quant, available_cash=D(100000), initial_capital=D(100000),
+            open_position_count=0, max_positions=3, max_position_percent=D(25),
+            lot_size=100, minimum_score=config.entry_threshold,
+        )
+        account = await repo.get(c)
+        reviewed = await agents.quant_review(
+            app, account, quant, decision, config, current["generation"], now
+        )
+        with (
+            patch("ai_trading_agent.interfaces.facade.research_workspace.latest_quote",
+                  AsyncMock(return_value=quote)),
+            patch("ai_trading_agent.interfaces.facade.ai_simulation._discipline_entry_blockers",
+                  AsyncMock(return_value=())),
+        ):
+            live, opened, blockers = await agents.execute_buy(app, candidate, account, (), reviewed)
+        assert opened and not blockers and live.cash_balance < account.cash_balance
+        audit = (await audits.history(c))[0]
+        assert audit["kind"] == "quant" and audit["report"] is None and audit["tokens"] == 0
+        assert audit["rule_review"]["action"] == "buy"
+        assert not await audits.history(c, opened.position_id)
         assert (await repo.get(b)).cash_balance == D(100000)
         print(
-            "PASS: legacy migration, isolated settings/API, weighted buy audit/thesis, atomic rollback, stale generation rejection, disabled no calls, disable-before-apply, enabled exit, isolated ledgers"
+            "PASS: legacy migration, isolated settings/API, weighted buy audit/thesis, atomic rollback, stale generation rejection, disabled no calls, disable-before-apply, enabled exit, isolated ledgers, pure quant creation and execution"
         )
     finally:
         await engine.dispose()
