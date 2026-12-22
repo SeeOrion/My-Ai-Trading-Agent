@@ -1,3 +1,5 @@
+import { DecisionControls } from "./DecisionControls";
+import type { DecisionSettings } from "../api";
 import { FormEvent, ReactNode, useEffect, useRef, useState } from "react";
 import { AgentSettingsPanel } from "../AgentSettingsPanel";
 import { errorText, marketLabels } from "../display";
@@ -234,6 +236,7 @@ export function AiSimulationAccounts({
   onOpenDisciplines: () => void;
 }) {
   const [accounts, setAccounts] = useState<AiSimulationAccount[]>([]);
+  const [decision, setDecision] = useState<DecisionSettings>({use_llm: true, etf_scope: "watchlist"});
   const [accountType, setAccountType] = useState<"equity" | "etf">("equity");
   const [selected, setSelected] = useState(() => lastAccount);
   useEffect(() => {
@@ -271,6 +274,8 @@ export function AiSimulationAccounts({
     try {
       const item = await createAiSimulationAccount({
         market: accountType === "etf" ? "a_share" : market,
+        use_llm: decision.use_llm,
+        etf_scope: accountType === "etf" ? decision.etf_scope : "watchlist",
         account_type: accountType,
         initial_capital: capital,
         max_positions: 3,
@@ -279,6 +284,7 @@ export function AiSimulationAccounts({
       });
       setAccounts((items) => [...items, item]);
       setSelected(item.portfolio_id);
+      setDecision({use_llm: true, etf_scope: "watchlist"});
       setCreating(false);
     } catch (e) {
       setError(errorText(e, "创建账户失败"));
@@ -472,7 +478,7 @@ export function AiSimulationAccounts({
             <p>
               创建时不会立即买卖。各账户独立保存本金、持仓和历史，按所属市场交易时段定时复核。创建后可设置策略、纪律与仓位上限。
             </p>
-            {accountType === "etf" && <p>仅从自选跟踪中筛选境内场内 ETF，按 A 股交易时段复核。</p>}
+            <DecisionControls value={decision} onChange={setDecision} etf={accountType === "etf"} />
             {error && (
               <div role="alert" className="notice">
                 {error}
@@ -695,7 +701,6 @@ function AiSimulationWorkspace({
           onOpenDisciplines={onOpenDisciplines}
         />
       </fieldset>
-      <AgentSettingsPanel key={accountId} accountId={accountId} isStock={account.account_type === "equity"} />
     </>
   );
 
@@ -750,12 +755,13 @@ function AiSimulationWorkspace({
           ),
           locked || view === "settings",
         )}
+        <AgentSettingsPanel key={accountId} accountId={accountId} isStock={account.account_type === "equity"} />
         <section className="panel account-editor">
           <h2>{overview ? "模拟账户设置" : "初始化模拟组合"}</h2>
           <p className="muted">
             本金、策略、纪律和持仓上限只影响当前账户。保存设置会保留交易历史，其他账户继续独立复核。
           </p>
-          {running && <p role="status">模拟运行中，可随时关闭下方的持仓检验。请在本轮结束后修改账户参数。</p>}
+          {running && <p role="status">模拟运行中，可随时关闭上方的持仓检验。请在本轮结束后修改账户参数。</p>}
           {settings}
           <div className="ai-simulation-actions">
             {overview ? (
@@ -803,7 +809,7 @@ function AiSimulationWorkspace({
             ) : (
               <>
                 <Play size={15} fill="currentColor" />
-                执行一轮 AI 模拟
+                执行一轮模拟
               </>
             )}
           </button>

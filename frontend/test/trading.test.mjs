@@ -140,3 +140,31 @@ test("持仓展示成本、实际仓位、红涨绿跌与首批卖出数量", ()
   assert.match(html, /profit up">\+38.00/);
   assert.doesNotMatch(html, /NaN|Infinity/);
 });
+
+const { DecisionControls } = await vite.ssrLoadModule("/src/trading/DecisionControls.tsx");
+const { Funnel } = await vite.ssrLoadModule("/src/trading/TradingStatus.tsx");
+
+test("模式选择仅显示当前账户值，股票账户不展示选基范围", () => {
+  const controls = (llm, etf) => renderToStaticMarkup(createElement(DecisionControls, {
+    value: { use_llm: llm, etf_scope: "market" }, etf, onChange() {},
+  }));
+  const stock = controls(true, false);
+  assert.match(stock, /class="chosen"><input[^>]*checked=""[^>]*><strong>LLM 辅助/);
+  assert.doesNotMatch(stock, /场内 ETF/);
+  const fund = controls(false, true);
+  assert.match(fund, /class="chosen"><input[^>]*checked=""[^>]*><strong>纯量化/);
+  assert.match(fund, /selected="">动态全市场 ETF/);
+});
+
+test("按实际阶段显示上轮漏斗，纯量化和旧记录不虚构研究环节", () => {
+  const funnel = (rows) => renderToStaticMarkup(createElement(Funnel, {
+    run: {...run(1), decision_reports: rows},
+  })).replace(/<[^>]+>/g, "");
+  const samples = ["excluded","rules","limit","research","execution","buy"].map(stage =>
+    ({...decision, stage, mode: "llm", decision: stage === "buy" ? "buy" : "skip"}));
+  assert.match(funnel(samples), /评估 6通过初筛 4研究审核 3成交复核 2建仓 1/);
+  assert.doesNotMatch(funnel([decision]), /通过初筛|研究审核/);
+  const pure = funnel([{...samples[5], mode: "quant"}]);
+  assert.match(pure, /纯量化.*成交复核 1建仓 1/);
+  assert.doesNotMatch(pure, /研究审核/);
+});

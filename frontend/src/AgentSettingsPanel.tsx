@@ -1,3 +1,4 @@
+import { DecisionControls, decisionReason } from "./trading/DecisionControls";
 import { useEffect, useState } from "react";
 import { AgentSettings, StockSelectionAudit, AgentAudit, EntryBudget, fetchAgentSettings, saveAgentSettings, fetchAgentAudits } from "./api";
 
@@ -35,11 +36,12 @@ function SelectionDetail({ data }: { data: StockSelectionAudit }) {
 
 export function AgentSettingsPanel({ accountId, isStock }: {accountId: string; isStock: boolean}) {
   const [config, setConfig] = useState<AgentSettings | null>(null);
+  const [generation, setGeneration] = useState(0);
   const [symbols, setSymbols] = useState("");
   const [audits, setAudits] = useState<AgentAudit[]>([]);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  useEffect(() => { let active = true; Promise.all([fetchAgentSettings(accountId), fetchAgentAudits(accountId)]).then(([c,a]) => {if(active){setConfig(c.settings);setSymbols((c.settings.stock_symbols ?? []).join("，"));setAudits(a);}}).catch(() => {if(active)setMessage("研究配置暂不可用，请重新打开账户设置。");}); return () => {active=false;}; }, [accountId]);
+  useEffect(() => { let active = true; Promise.all([fetchAgentSettings(accountId), fetchAgentAudits(accountId).catch(() => [])]).then(([c,a]) => {if(active){setConfig(c.settings);setGeneration(c.generation);setSymbols((c.settings.stock_symbols ?? []).join("，"));setAudits(a);}}).catch(() => {if(active)setMessage("决策设置暂不可用，请重新打开账户设置。");}); return () => {active=false;}; }, [accountId]);
   async function save(disable = false) {
     if (!config) return;
     if (isStock && !disable && (
@@ -57,16 +59,34 @@ export function AgentSettingsPanel({ accountId, isStock }: {accountId: string; i
     }
     setBusy(true);
     try {
-      const next = disable ? {...(await fetchAgentSettings(accountId)).settings, position_enabled:false} : {
+      const current = disable ? await fetchAgentSettings(accountId) : null;
+      const next = current ? {...current.settings, position_enabled:false} : {
         ...config, stock_symbols: config.stock_scope === "custom" ? selected : config.stock_symbols,
       };
-      const result = await saveAgentSettings(accountId, next); setConfig(result.settings); setSymbols(result.settings.stock_symbols.join("，"));
-      setMessage(disable ? "持仓检验已关闭，旧研究结果不再用于后续交易。" : "本账户研究配置已保存；新配置从后续复核生效。");
+      const result = await saveAgentSettings(accountId, next, current?.generation ?? generation); setGeneration(result.generation); setConfig(result.settings); setSymbols(result.settings.stock_symbols.join("，"));
+      setMessage(disable ? "持仓检验已关闭，旧研究结果不再用于后续交易。" : "本账户决策设置已保存，下一轮复核将使用新设置。");
     } catch (e) {setMessage(e instanceof Error ? e.message : "保存失败");} finally {setBusy(false);}
   }
-  if (!config) return <p>{message || "正在读取研究配置…"}</p>;
+  if (!config) return <p>{message || "正在读取决策设置…"}</p>;
   const fields: Array<[keyof AgentSettings,string,number,number,number]> = [["workflow_weight","基础评分权重",0,1,.05],["research_weight","研究评分权重",0,1,.05],["entry_threshold","综合评分门槛",0,100,1],["holding_days","预期持有天数",1,3650,1],["max_price_move","研究期间允许价格偏移（0.02=2%）",0,.1,.005],["validity_seconds","研究与报价有效期（秒）",30,1800,30],["rounds","最多研究轮数",2,10,1],["tokens","每次研究 Token 预算",1000,20000,1000],["timeout_seconds","研究超时（秒）",5,90,5],["repeated_queries","相同查询最多次数",1,2,1]];
-  return <section className="panel"><h3>本账户研究 Agent</h3><p>买入研究固定启用。评分为研究尺度，权重与门槛是待验证参数，不代表盈利概率；个人纪律、资金及仓位约束独立执行。</p>
+  return <section className="panel decision-editor">
+    <h3>账户决策设置</h3>
+    <DecisionControls value={config} etf={!isStock} onChange={value => {
+      setConfig({...config, ...value, position_enabled: value.use_llm && config.position_enabled});
+      setMessage("");
+    }} />
+    <small>仅影响当前账户的手动与定时复核。两种模式都执行纪律、报价、资金和仓位校验，评分不代表盈利概率。</small>
+    <label>因子表决
+      <select value={config.factor_policy} onChange={e => setConfig({...config, factor_policy: e.target.value as AgentSettings["factor_policy"]})}>
+        <option value="votes">逐项表决</option>
+        <option value="groups">同类因子分组表决（实验性）</option>
+      </select>
+      {config.factor_policy === "groups" && <small>同组内多数方向计一票，平票按中性处理。因子完整度仍按实际数据计算。</small>}
+    </label>
+    {config.use_llm && <label>每轮最多研究标的数
+      <input type="number" min={1} max={10} step={1} value={config.stock_research_limit || ""}
+        onChange={e => setConfig({...config, stock_research_limit: Number(e.target.value)})} />
+    </label>}
     {isStock && <fieldset className="selection-settings">
       <legend>股票候选排序</legend>
       <div className="stock-scope">
@@ -95,28 +115,24 @@ export function AgentSettingsPanel({ accountId, isStock }: {accountId: string; i
           <input type="number" min={0} max={10} step={0.5} value={config.small_cap_penalty}
             onChange={e => setConfig({...config, small_cap_penalty: e.target.value})} />
         </label>
-        <label>每轮最多研究股票数
-          <input type="number" min={1} max={10} step={1} value={config.stock_research_limit || ""}
-            onChange={e => setConfig({...config, stock_research_limit: Number(e.target.value)})} />
-        </label>
       </div>
       <small>每个因子至少需要 5 只可比股票，少于 3 组时自动降低权重。规模扣分仅针对样本内市值最低的 20%，缺失时跳过。前两项都设为 0 可沿用行情排序。</small>
     </fieldset>}
     <p>支持因子不设最低数量。有逆风时，支持项须多于逆风项。中性项算可用，缺失项不算逆风。</p>
     <small>新建仓按适用因子的完整度保留原预算的 25% 至 100%。数据越少，预算越低。计入滑点和费用后买不起最小交易单位时跳过，不调整已有持仓。</small>
-    <label className="check"><input type="checkbox" checked={config.position_enabled} onChange={e=>setConfig({...config,position_enabled:e.target.checked})}/>启用持仓假设检验（保存后生效）</label>
-    <button className="secondary" disabled={busy} onClick={()=>void save(true)}>立即关闭持仓检验</button>
-    <div className="ai-simulation-controls">{fields.map(([key,title,min,max,step])=><label key={key}>{title}<input type="number" min={min} max={max} step={step} value={String(config[key])} onChange={e=>setConfig({...config,[key]:typeof config[key]==="number"?Number(e.target.value):e.target.value})}/></label>)}</div>
-    <button className="primary" disabled={busy} onClick={()=>void save()}>保存研究配置</button>{message&&<p className="notice">{message}</p>}
+    {config.use_llm && <><label className="check"><input type="checkbox" checked={config.position_enabled} onChange={e=>setConfig({...config,position_enabled:e.target.checked})}/>启用持仓假设检验（保存后生效）</label>
+    <button className="secondary" disabled={busy} onClick={()=>void save(true)}>立即关闭持仓检验</button></>}
+    <div className="ai-simulation-controls">{fields.filter(([key]) => config.use_llm || ["entry_threshold","max_price_move","validity_seconds"].includes(key)).map(([key,title,min,max,step])=><label key={key}>{config.use_llm ? title : title.replace("综合评分", "基础评分").replace("研究期间","成交前").replace("研究与报价", "候选与报价")}<input type="number" min={min} max={max} step={step} value={String(config[key])} onChange={e=>setConfig({...config,[key]:typeof config[key]==="number"?Number(e.target.value):e.target.value})}/></label>)}</div>
+    <button className="primary" disabled={busy} onClick={()=>void save()}>保存决策设置</button>{message&&<p role="status" className="notice">{message}</p>}
     <div className="panel-head"><h3>研究与规则审核记录</h3><button className="secondary" onClick={()=>fetchAgentAudits(accountId).then(setAudits).catch(()=>setMessage("研究记录读取失败"))}>刷新研究记录</button></div>
     {!audits.length&&<p>尚无研究记录；下一轮模拟会记录候选研究与规则审核结果。</p>}
-    {audits.map(a=><details key={a.audit_id}><summary>{a.symbol} · {a.kind==="buy"?"买入研究":"持仓检验"} · {label(a.status)} · {label(a.rule_review.action)} · {new Date(a.created_at).toLocaleString()}</summary>
-      <p>基础分 {a.rule_review.workflow_score??"—"} / 研究分 {a.rule_review.research_score??a.report?.score??"—"} / 综合分 {a.rule_review.combined_score??"—"} · 用量 {a.tokens}</p>
+    {audits.map(a=><details key={a.audit_id}><summary>{a.symbol} · {a.kind==="quant"?"纯量化审核":a.kind==="buy"?"买入研究":"持仓检验"} · {label(a.status)} · {label(a.rule_review.action)} · {new Date(a.created_at).toLocaleString()}</summary>
+      <p>基础分 {a.rule_review.workflow_score??"—"} {a.kind !== "quant" && <> / 研究分 {a.rule_review.research_score??a.report?.score??"—"} / 综合分 {a.rule_review.combined_score??"—"} · 用量 {a.tokens}</>}</p>
       {a.rule_review.selection && <SelectionDetail data={a.rule_review.selection} />}
       {a.rule_review.entry_budget && <BudgetDetail budget={a.rule_review.entry_budget} />}
-      {a.rule_review.blockers?.map((b,i)=><p key={i}>{b}</p>)}
+      {a.rule_review.blockers?.map((b,i)=><p key={i}>{decisionReason(b)}</p>)}
       {a.report&&<><p>买入假设：{a.report.thesis.text}</p><p>{label(a.report.thesis_state)} · 建议{label(a.report.recommendation)}</p>{Object.entries(a.report.dimensions).map(([key,d])=><p key={key}>{label(key)}：{d.score}，权重 {d.weight} · {d.text}</p>)}{a.report.support.map((s,i)=><p key={"s"+i}>支持：{s.text}</p>)}{a.report.opposition.map((s,i)=><p key={"o"+i}>反对：{s.text}</p>)}{a.report.risks.map((r,i)=><p key={"r"+i}>{label(r.severity)}：{r.text}<br/>原文依据：{r.source_quote}</p>)}{a.report.data_gaps.map((s,i)=><p key={"g"+i}>缺口：{s}</p>)}</>}
-      <p>查询记录：{a.trace.map(t=>`${label(t.tool)}（${label(t.status)}，${new Date(t.started_at).toLocaleTimeString()}）`).join(" → ")}</p>
+      {a.trace.length > 0 && <p>查询记录：{a.trace.map(t=>`${label(t.tool)}（${label(t.status)}，${new Date(t.started_at).toLocaleTimeString()}）`).join(" → ")}</p>}
     </details>)}
   </section>;
 }

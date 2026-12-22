@@ -1,3 +1,5 @@
+import { TradingStatus } from "./TradingStatus";
+import { decisionReason } from "./DecisionControls";
 import { useState } from "react";
 import {
   ArrowDownRight,
@@ -242,7 +244,7 @@ function Reason({ report }: { report: AiSimulationDecision }) {
         支持 {report.supportive_factor_count} 项 · 逆风 {report.adverse_factor_count} 项
       </b>
       {report.blockers.map((reason, i) => (
-        <p key={i}>{displayText(reason)}</p>
+        <p key={i}>{displayText(decisionReason(reason))}</p>
       ))}
       {report.research_notes?.map((note, i) => (
         <p key={i}>{displayText(note)}</p>
@@ -297,7 +299,7 @@ function Decisions({ reports, latest }: { reports: AiSimulationDecision[]; lates
                 </span>
                 <span className={"decision-chip " + r.decision}>{decisions[r.decision]}</span>
                 <span className="decision-reason">
-                  {displayText(r.blockers[0] || r.research_notes?.[0] || "查看因子与决策详情")}
+                  {displayText(decisionReason(r.blockers[0] || r.research_notes?.[0] || "查看因子与决策详情"))}
                 </span>
                 <ChevronDown size={15} />
               </summary>
@@ -414,6 +416,7 @@ export function TradingDashboard(
   return (
     <div className="desk-grid">
       <KeyMetrics overview={overview} />
+      <TradingStatus key={overview.portfolio_id} accountId={overview.portfolio_id} run={runs[0]} />
       <RunChart runs={runs} currency={overview.currency} />
       <Allocation overview={overview} />
       <Positions {...props} />

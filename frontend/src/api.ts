@@ -1,5 +1,15 @@
 export type Market = "a_share" | "hong_kong" | "united_states" | "fund";
-export interface AgentSettings {
+export interface ModelHealth {
+  state: "unknown" | "healthy" | "degraded" | "paused" | "recovering";
+  message: string | null; checked_at: string | null; retry_at: string | null;
+  consecutive_failures: number;
+}
+export interface DecisionSettings {
+  use_llm: boolean;
+  etf_scope: "watchlist" | "market";
+}
+export interface AgentSettings extends DecisionSettings {
+  factor_policy: "votes" | "groups";
   stock_scope: "market" | "watchlist" | "custom";
   stock_symbols: string[];
   stock_factor_weight: string; small_cap_penalty: string; stock_research_limit: number;
@@ -35,8 +45,8 @@ export interface AgentAudit {
   trace: Array<{tool: string; status: string; started_at: string; evidence?: {source: string; retrieved_at: string; data: string}}>;
   rule_review: {action: string; selection?: StockSelectionAudit | null; entry_budget?: EntryBudget | null; blockers?: string[]; workflow_score?: string; research_score?: string; combined_score?: string};
 }
-export const fetchAgentSettings = (id: string) => request<{generation: number; settings: AgentSettings}>(`/api/v1/ai-simulation/accounts/${id}/agent-settings`);
-export const saveAgentSettings = (id: string, settings: AgentSettings) => request<{generation: number; settings: AgentSettings}>(`/api/v1/ai-simulation/accounts/${id}/agent-settings`, {method: "PUT", body: JSON.stringify(settings)});
+export const fetchAgentSettings = (id: string) => request<{generation: number; settings: AgentSettings; model_health?: ModelHealth | null}>(`/api/v1/ai-simulation/accounts/${id}/agent-settings`);
+export const saveAgentSettings = (id: string, settings: AgentSettings, generation: number) => request<{generation: number; settings: AgentSettings}>(`/api/v1/ai-simulation/accounts/${id}/agent-settings?expected_generation=${generation}`, {method: "PUT", body: JSON.stringify(settings)});
 export const fetchAgentAudits = (id: string) => request<AgentAudit[]>(`/api/v1/ai-simulation/accounts/${id}/agent-audits`);
 export interface LLMUsageGroup {
   feature: string; model: string; status: string; events: number; unknown_usage: number;
@@ -272,9 +282,9 @@ export interface AiSimulationAccount { portfolio_id: string; account_type: "equi
 export interface AiSimulationRunInput { portfolio_id?: string; account_type?: "equity" | "etf"; discipline_ids?: string[]; market: Exclude<Market, "fund">; initial_capital: string; max_positions: number; strategy_ids: string[]; }
 export const fetchAiSimulationAccounts = () => request<AiSimulationAccount[]>("/api/v1/ai-simulation/accounts");
 export const deleteAiSimulationAccount = (id: string) => request<void>(`/api/v1/ai-simulation/accounts/${encodeURIComponent(id)}`, { method: "DELETE" });
-export const createAiSimulationAccount = (payload: AiSimulationRunInput) => request<AiSimulationAccount>("/api/v1/ai-simulation/accounts", { method: "POST", body: JSON.stringify(payload) });
+export const createAiSimulationAccount = (payload: AiSimulationRunInput & Partial<DecisionSettings>) => request<AiSimulationAccount>("/api/v1/ai-simulation/accounts", { method: "POST", body: JSON.stringify(payload) });
 export interface AiSimulationPosition { position_id: string; symbol: string; display_name: string | null; market: Market; instrument_type: InstrumentType; quantity: string; average_cost: string; cost_amount: string; candidate_score: string; factor_context: string[]; rationale: string[]; opened_at: string; highest_price: string; profit_take_stage: number; hard_stop_price: string; first_profit_target_price: string; trailing_stop_price: string | null; last_price: string | null; market_value: string | null; unrealized_pnl: string | null; unrealized_pnl_percent: string | null; daily_pnl: string | null; month_to_date_pnl: string | null; source: string | null; }
-export interface AiSimulationDecision { symbol: string; display_name: string | null; score: string; decision: "buy" | "skip" | "already_held"; supportive_factor_count: number; adverse_factor_count: number; available_factor_ids: string[]; unavailable_factor_ids: string[]; blockers: string[]; research_notes?: string[]; }
+export interface AiSimulationDecision { mode?: "llm" | "quant" | null; stage?: string | null; symbol: string; display_name: string | null; score: string; decision: "buy" | "skip" | "already_held"; supportive_factor_count: number; adverse_factor_count: number; available_factor_ids: string[]; unavailable_factor_ids: string[]; blockers: string[]; research_notes?: string[]; }
 export interface AiSimulationRun { run_id: string; portfolio_id: string; market: Market; trigger: "manual" | "scheduled"; status: "completed" | "failed"; started_at: string; completed_at: string; position_count: number; total_equity: string | null; decision_reports: AiSimulationDecision[]; notices: string[]; error_message: string | null; }
 export interface AiSimulationOverview { cumulative_return_percent: string | null; portfolio_id: string; discipline_ids: string[]; market: Market; currency: string; initial_capital: string; cash_balance: string; invested_cost: string; market_value: string; total_equity: string; cumulative_pnl: string; daily_pnl: string | null; month_to_date_pnl: string | null; max_positions: number; strategy_ids: string[]; observed_at: string; positions: AiSimulationPosition[]; notices: string[]; decision_reports: AiSimulationDecision[]; }
 

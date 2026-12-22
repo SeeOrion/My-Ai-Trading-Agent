@@ -1,0 +1,26 @@
+.decision-editor { display:grid; gap:14px; margin-bottom:16px; }
+.decision-editor > :is(h3,p) { margin:0; }
+.decision-editor > button { justify-self:start; }
+.decision-editor small, .decision-controls small { line-height:1.6; color:#576980; font-weight:400; }
+.decision-controls { display:grid; gap:12px; border:0; padding:0; margin:0; min-width:0; }
+.decision-controls legend { font-size:14px; font-weight:600; margin-bottom:9px; padding:0; }
+.decision-options { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.decision-options label { grid-template-columns:auto 1fr; align-items:center; cursor:pointer; padding:13px; border-radius:10px; border:1px solid #dbe2ee; }
+.decision-options strong { font-size:14px; color:#263650; }
+.decision-options label.chosen { border-color:#7496f4; background:#f3f7ff; }
+.decision-options .chosen strong { color:#184cc3; }
+.decision-options input[type=radio] { width:16px; height:16px; margin:0; min-height:0; padding:0; accent-color:#285bef; }
+.decision-options small { grid-column:1/-1; font-size:13px; }
+.trade-status.desk-card { padding-block:14px; grid-column:1/-1; justify-content:space-between; color:#61718a; font-size:13px; }
+.trade-status, .current-mode, .trade-funnel, .trade-funnel span { display:flex; flex-wrap:wrap; align-items:center; gap:9px; }
+.trade-status small { width:100%; font-size:12px; line-height:1.6; }
+.current-mode strong { background:#edf3ff; color:#214dc8; border-radius:5px; padding:4px 8px; }
+.model-state:is(.degraded,.paused,.recovering) { color:#9a4d08; }
+.model-state:before { content:""; display:inline-block; width:7px; height:7px; margin-right:6px; border-radius:50%; background:currentColor; }
+.model-state.healthy:before { background:#11916a; }
+.trade-funnel b { color:#20324a; font-size:15px; }
+.trade-funnel svg { color:#a1aec3; }
+@media(max-width:520px) {
+  .decision-options { grid-template-columns:1fr; }
+  .trade-funnel, .trade-funnel span { gap:5px; }
+}
