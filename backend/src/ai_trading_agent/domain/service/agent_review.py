@@ -63,6 +63,34 @@ class ResearchPolicy:
         return tuple(reasons)
 
 
+MODEL_FAILURES = {
+    "billing": "模型计费异常（402），请检查可用余额和账单",
+    "authentication": "模型认证失败（401）",
+    "permission": "模型访问被拒绝（403）",
+    "rate_limit": "模型请求被限流（429）",
+    "configuration": "模型配置不完整",
+    "endpoint": "模型或接口地址不可用（404）",
+    "request": "模型请求参数被拒绝（400）",
+    "timeout": "模型请求超时",
+    "network": "模型网络连接异常",
+    "service": "模型服务异常",
+    "format": "模型响应格式异常",
+    "paused": "连续请求异常，模型调用暂时暂停，冷却后自动探测",
+}
+RESEARCH_FAILURES = {
+    "insufficient_evidence": "研究证据不足或未通过证据审核",
+    "failed": "研究执行失败，未形成建议",
+    "disabled": "账户配置已变化，研究作废",
+    "timeout": "研究超时",
+    "round_limit": "研究轮数已用完",
+    "repeat_limit": "重复查询次数超限",
+    "token_limit": "研究用量达到上限",
+    "usage_unknown": "模型未报告用量",
+    "invalid_tool": "模型请求了无效工具",
+    "cancelled": "研究已取消",
+}
+
+
 def review_entry(
     policy: ResearchPolicy,
     *,
@@ -75,7 +103,8 @@ def review_entry(
     """Research failure is unavailable, never a fabricated zero or adverse score."""
     blockers = (*hard_blockers, *evidence_risk_blockers)
     if status != "completed" or research_score is None:
-        return None, (*blockers, f"买入研究未完成（{status}），暂缓新建仓")
+        reason = RESEARCH_FAILURES.get(status, "买入研究未完成")
+        return None, (f"{reason}（{status}），暂缓新建仓", *blockers)
     score = policy.combined_score(workflow_score, research_score)
     if score < policy.entry_threshold:
         blockers = (*blockers, "综合评分未达到买入门槛")
